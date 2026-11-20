@@ -184,12 +184,12 @@ class RawYieldFitter:
             if sgn_func['type'] != 'sgn':
                 continue
             try:
-                pt_label = f"pt_{int(self.pt_min*10)}_{int(self.pt_max*10)}"
+                pt_label = f"pt_{int(self.pt_min*100)}_{int(self.pt_max*100)}"
                 corr_bkg_file = TFile.Open(input_path, "READ")
                 if self.verbose:
                     logger(f"Adding correlated backgrounds to the fitter for pt range {self.pt_min} - {self.pt_max} GeV/c", level="INFO")
                 sel_string = f"fM >= {self.fit_range_min} && fM < {self.fit_range_max}"
-                hist_mc, _ = get_corr_bkg(corr_bkg_file, name, sel_string, pt_label, "raw", "hist", get_smoothed=False)
+                hist_mc, _, _, _ = get_corr_bkg(corr_bkg_file, name, sel_string, pt_label, "raw", "hist", project=False, get_smoothed=False)
                 corr_bkg_file.Close()
             except Exception as e:
                 if self.verbose:
@@ -216,6 +216,13 @@ class RawYieldFitter:
                                                                RooFit.Save(), RooFit.PrintLevel(1 if self.verbose else -1),
                                                                RooFit.PrintEvalErrors(1 if self.verbose else 0))
                 self.mc_pars[name] = self.fit_model[name]['pdf'].getParameters(self.fit_model[name]['mchist'])
+
+    def get_mc_pars(self):
+        return self.mc_pars
+
+    def set_mc_pars(self, mc_pars):
+        logger(f"Setting MC parameters for the fitter: {mc_pars}", "INFO")
+        self.mc_pars = mc_pars
 
     def set_data_to_fit_df(self, data_df, var_name='fM'):
         if self.verbose:
@@ -315,7 +322,7 @@ class RawYieldFitter:
                 logger(f"No correlated background cocktail found for pt range {pt_min} - {pt_max} GeV/c", level="WARNING")
             return
 
-        pt_label = f"pt_{int(pt_min*10)}_{int(pt_max*10)}"
+        pt_label = f"pt_{int(pt_min*100)}_{int(pt_max*100)}"
         corr_bkg_file = TFile.Open(f"{corr_bkgs_dir}/templs_{pt_label}.root", "READ")
         if self.verbose:
             logger(f"Adding correlated backgrounds to the fitter for pt range {pt_min} - {pt_max} GeV/c", level="INFO")
@@ -323,7 +330,7 @@ class RawYieldFitter:
         output_type = 'hist'
         if self.minimize_flarefly and not self.data.get_is_binned():
             output_type = 'df'
-        _, self.sgn_templ_frac, _, _ = get_corr_bkg(corr_bkg_file, self.sgn_templ_name, sel_string, pt_label, 'raw', output_type)
+        _, self.sgn_templ_frac, _, _ = get_corr_bkg(corr_bkg_file, self.sgn_templ_name, sel_string, pt_label, 'raw', output_type, project=False)
         count_sgn_templs, count_bkg_templs = 0, 0
         for i_chn, chn in enumerate(cocktail_cfg['channels']):
 
@@ -335,7 +342,7 @@ class RawYieldFitter:
                 continue
 
             # name = chn['name']
-            templ, frac, _, _ = get_corr_bkg(corr_bkg_file, chn, sel_string, pt_label, 'raw', output_type)
+            templ, frac, _, _ = get_corr_bkg(corr_bkg_file, chn, sel_string, pt_label, 'raw', output_type, project=False)
             if frac < 1e-10:
                 if self.verbose:
                     logger(f"Skipping correlated bkg source {chn} with negligible fraction {frac}", level="WARNING")
@@ -367,6 +374,15 @@ class RawYieldFitter:
                 self.fit_model[chn]['yield'] = ROOT.RooRealVar(f"yield_{chn}", f"yield_{chn}", 5000, 0, 1e7)
             else:
                 self.fit_model[chn]['pdf'] = 'hist' if self.data.get_is_binned() else 'kde_grid'
+
+            plot_info = {}
+            color = ROOT.TColor.GetColorTransparent(ROOT.kOrange + i_chn, 0.4)
+            plot_info["fill_color"] = color
+            plot_info["fill_style"] = 3145
+            plot_info["line_color"] = ROOT.kAzure + 4
+            plot_info["line_width"] = 2
+            plot_info["draw_option"] = "F"  # filled
+            self.fit_model[chn]["plot_info"] = plot_info
 
         corr_bkg_file.Close()
 
@@ -459,6 +475,7 @@ class RawYieldFitter:
         if comb_key is not None:
             self.fit_model[comb_key]['idx'] = bkg_idx # self.n_pdfs_bkg - 1
 
+        print(f"self.fit_name: {self.fit_name}")
         self.fitter = F2MassFitter(self.data, name=self.fit_name,
                                    label_signal_pdf=self.sgn_pdfs_labels, name_signal_pdf=self.sgn_pdfs,
                                    name_background_pdf=self.bkg_pdfs, label_bkg_pdf=self.bkg_pdfs_labels,
@@ -647,30 +664,28 @@ class RawYieldFitter:
 
     def plot_mc_prefit(self, logy, show_extra_info, loc=None, path=None, out_file=None):
         os.makedirs(path, exist_ok=True)
-        for i_sgn_func, (name, sgn_func) in enumerate(self.fit_model.items()):
+        for name, sgn_func in self.fit_model.items():
             if sgn_func['type'] != 'sgn':
                 continue
-            fig_path = f"{path}/{self.fit_model[name]['label']}_mc_prefit_pt_{int(self.pt_min*10)}_{int(self.pt_max*10)}.pdf"
+            fig_path = f"{path}/{sgn_func['label']}_mc_prefit_pt_{int(self.pt_min*100)}_{int(self.pt_max*100)}.pdf"
             if self.minimize_flarefly:
-                fig, axs = self.fit_model[name]['mcfitter'].plot_mass_fit(style="ATLAS",
+                if 'mcfitter' not in sgn_func:  # prefit not available for this signal
+                    continue
+                fig, _ = sgn_func['mcfitter'].plot_mass_fit(style="ATLAS",
                                                             figsize=(8, 8),
                                                             axis_title=self.x_axis_label,
                                                             show_extra_info=show_extra_info,
                                                             logy=logy,
-                                                            extra_info_loc=loc if loc is not None else ["lower right", "lower left"]
-                                                            )
+                                                            extra_info_loc=loc if loc is not None else ["lower right", "lower left"])
                 fig.savefig(fig_path, dpi=300, bbox_inches="tight")
             else:
                 # Set range
-                frame = self.roofit_fit_var.frame(RooFit.Title(f"{self.fit_model[name]['label']} MC Prefit"))
-                self.fit_model[name]['mchist'].plotOn(frame)
-                self.fit_model[name]['pdf'].plotOn(
+                frame = self.roofit_fit_var.frame(RooFit.Title(f"{sgn_func['label']} MC Prefit"))
+                sgn_func['mchist'].plotOn(frame)
+                sgn_func['pdf'].plotOn(
                     frame,
                     RooFit.Range(f"mc_fit_{name}"),
-                    RooFit.Normalization(
-                        self.fit_model[name]['mchist'].sumEntries(),
-                        ROOT.RooAbsReal.NumEvent
-                    )
+                    RooFit.Normalization(sgn_func['mchist'].sumEntries(), ROOT.RooAbsReal.NumEvent)
                 )
                 canvas = ROOT.TCanvas("mc_prefit_canvas", "MC Prefit Canvas", 800, 600)
                 frame.Draw()
@@ -678,17 +693,19 @@ class RawYieldFitter:
                 canvas.SaveAs(fig_path)
                 if out_file is not None:
                     out_file.cd()
-                    canvas.Write(f"{self.fit_model[name]['label']}_mc_prefit")
+                    canvas.Write(f"{sgn_func['label']}_mc_prefit")
 
     def plot_raw_residuals_mc_prefit(self, path):
-        for i_sgn_func, (name, sgn_func) in enumerate(self.fit_model.items()):
+        for name, sgn_func in self.fit_model.items():
             if sgn_func['type'] != 'sgn':
                 continue
             if self.minimize_flarefly:
-                fig_res = self.fit_model[name]['mcfitter'].plot_raw_residuals(style="ATLAS",
-                                                        figsize=(8, 8),
-                                                        axis_title=self.x_axis_label)
-                fig_res.savefig(path, dpi=300, bbox_inches="tight")
+                if 'mcfitter' not in sgn_func:  # prefit not available for this signal
+                    continue
+                fig_res, _ = sgn_func['mcfitter'].plot_raw_residuals(style="ATLAS",
+                                                                     figsize=(8, 8),
+                                                                     axis_title=self.x_axis_label)
+                fig_res.savefig(path.replace('.pdf', f"_{sgn_func['label']}.pdf"), dpi=300, bbox_inches="tight")
             else:
                 if self.verbose:
                     logger("Raw residuals plot for RooFit MC prefit not implemented yet", "WARNING")
@@ -738,10 +755,11 @@ class RawYieldFitter:
             self.legend.SetTextSize(0.035)
 
             # --- Plot data ---
+            print(f"Plotting data with range {self.fit_range_min} - {self.fit_range_max} GeV/c and rebin {self.rebin}, resulting in {n_bins_plot} bins")
             self.data.plotOn(
                 frame,
                 RooFit.Range("fit"),
-                RooFit.Binning(int(1000 * (self.fit_range_max - self.fit_range_min) / self.rebin)),
+                RooFit.Binning(n_bins_plot),
                 RooFit.MarkerStyle(ROOT.kFullCircle),
                 RooFit.MarkerSize(0.8),
                 RooFit.LineColor(ROOT.kBlack),
@@ -760,6 +778,7 @@ class RawYieldFitter:
             # --- Add entries for model components ---
             for label, pdf_dict in self.fit_model.items():
                 info = pdf_dict.get("plot_info", {})
+                print(f"Plotting PDF {label} with info {info}")
 
                 # Plot the PDF on the frame
                 args = [frame, RooFit.Components(pdf_dict["label"]), RooFit.Range("fit")]
@@ -835,12 +854,16 @@ class RawYieldFitter:
             latex.SetTextSize(0.045)
             latex.DrawLatex(0.5, 0.94, canva_title)
             fit_info, _, _, _, _ = self.get_fit_info()
-            ry_text = f"Signal: {fit_info['sgn']['ry']:.2f} #pm {fit_info['sgn']['ry_unc']:.2f}"
-            print(f"Fit info[Debug]: {fit_info}")
-            latex.DrawLatex(0.5, 0.88, ry_text)
+            latex.SetTextSize(0.03)
+            print(f"Fit info: {fit_info}")
+            ry_text = f"Signal: {fit_info[self.sgn_main_label]['ry']:.2f} #pm {fit_info[self.sgn_main_label]['ry_unc']:.2f}"
+            latex.DrawLatex(0.70, 0.82, ry_text)
+            ry_text = f"Significance: {fit_info[self.sgn_main_label]['signif']:.2f} #pm {fit_info[self.sgn_main_label]['signif_unc']:.2f}"
+            latex.DrawLatex(0.70, 0.79, ry_text)
 
             canvas.Update()
             canvas.SaveAs(path)
+            print(f"Fit plot saved to {path}")
             if out_file is not None:
                 if self.verbose:
                     logger(f"Writing fit canvas to output file with name fit_canvas_{self.fit_name}", "INFO")
@@ -928,110 +951,147 @@ class RawYieldFitter:
     def get_fit_info(self):
 
         fit_info = {}
-        try:
-            if self.minimize_roofit:
-                # RooFit binned fit: chi2 from model vs data (createChi2)
-                chi2_obj = self.model.createChi2(self.data, ROOT.RooFit.Range("fit"), ROOT.RooFit.NumCPU(1))
-                chi2_val = float(chi2_obj.getVal())
-                n_bins = self.hist.GetXaxis().FindBin(self.fit_range_max) - self.hist.GetXaxis().FindBin(self.fit_range_min) + 1
-                n_free = int(self.fit_result.floatParsFinal().getSize())
-                ndf = max(n_bins - n_free, 1)
-                fit_info['chi2'] = chi2_val
-                fit_info['chi2_over_ndf'] = chi2_val / ndf
-            else:
-                fit_info['chi2'] = float(self.fitter.get_chi2())
-                fit_info['chi2_over_ndf'] = float(self.fitter.get_chi2())/self.fitter.get_ndf()
-        except Exception as e:
-            if self.verbose:
-                logger(f"Could not get chi2: {e}", "WARNING")
-            fit_info['chi2'] = -1.
-            fit_info['chi2_over_ndf'] = -1.
+        # Signal and background parameters
+        signal_pars, signal_pars_uncs = {}, {}
+        bkg_pars, bkg_pars_uncs = {}, {}
 
-        for i_sgn_func, (name, sgn_func) in enumerate(self.fit_model.items()):
-            if sgn_func['type'] != 'sgn':
-                continue
-            fit_info[name] = {}
-            sgn_func_idx = self.fit_model[name]['idx']
+        # FLAREFLY
+        if self.minimize_flarefly:
             try:
-                if self.minimize_flarefly:
-                    fit_info[name]['ry'] = self.fitter.get_raw_yield(sgn_func_idx)[0]
-                    fit_info[name]['ry_unc'] = self.fitter.get_raw_yield(sgn_func_idx)[1]
+                chi2 = float(self.fitter.get_chi2())
+                ndf = self.fitter.get_ndf()
+                fit_info['chi2'] = chi2
+                fit_info['chi2_over_ndf'] = chi2 / ndf
+            except Exception as e:
+                if self.verbose:
+                    logger(f"Could not get chi2: {e}", "WARNING")
+                fit_info['chi2'] = -1.
+                fit_info['chi2_over_ndf'] = -1.
+
+            signal_pars_list = self.fitter.get_signal_pars()
+            signal_pars_uncs_list = self.fitter.get_signal_pars_uncs()
+            bkg_pars_list = self.fitter.get_bkg_pars()
+            bkg_pars_uncs_list = self.fitter.get_bkg_pars_uncs()
+
+            for name, comp in self.fit_model.items():
+
+                if comp['type'] == 'sgn':
+                    comp_idx = comp['idx']
+                    for par_name, par_val in signal_pars_list[comp_idx].items():
+                        signal_pars[f"{par_name}_{name}"] = par_val
+                        signal_pars_uncs[f"{par_name}_{name}"] = (
+                            signal_pars_uncs_list[comp_idx][par_name]
+                        )
                 else:
-                    fit_info[name]['ry'] = self.fit_model[name]['yield'].getVal()
-                    fit_info[name]['ry_unc'] = self.fit_model[name]['yield'].getError()
-            except Exception as e:
-                if self.verbose:
-                    logger(f"Could not get raw yield: {e}", "WARNING")
-                fit_info[name]['ry'] = -1.
-                fit_info[name]['ry_unc'] = -1.
-            try:
-                fit_info[name]['ry_bin_counting'] = self.fitter.get_raw_yield_bincounting(sgn_func_idx, nsigma=5)[0]
-                fit_info[name]['ry_bin_counting_unc'] = self.fitter.get_raw_yield_bincounting(sgn_func_idx, nsigma=5)[1]
-            except Exception as e:
-                if self.verbose:
-                    logger(f"Could not get raw yield from bin counting: {e}", "WARNING")
-                fit_info[name]['ry_bin_counting'] = -1.
-                fit_info[name]['ry_bin_counting_unc'] = -1.
-            try:
-                fit_info[name]['signif'] = self.fitter.get_significance(sgn_func_idx)[0]
-                fit_info[name]['signif_unc'] = self.fitter.get_significance(sgn_func_idx)[1]
-            except Exception as e:
-                if self.verbose:
-                    logger(f"Could not get significance: {e}", "WARNING")
-                fit_info[name]['signif'] = -1.
-                fit_info[name]['signif_unc'] = -1.
-            try:
-                fit_info[name]['s_over_b'] = self.fitter.get_signal_over_background(sgn_func_idx)[0]
-                fit_info[name]['s_over_b_unc'] = self.fitter.get_signal_over_background(sgn_func_idx)[1]
-            except Exception as e:
-                if self.verbose:
-                    logger(f"Could not get signal over background: {e}", "WARNING")
-                fit_info[name]['s_over_b'] = -1.
-                fit_info[name]['s_over_b_unc'] = -1.
-            try:
-                if self.minimize_flarefly:
-                    fit_info[name]['sigma'] = self.fitter.get_signal_pars()[sgn_func_idx]['sigma']
-                    fit_info[name]['sigma_unc'] = self.fitter.get_signal_pars_uncs()[sgn_func_idx]['sigma']
-                else:
-                    fit_info[name]['sigma'] = self.fit_model[name]['par_sigma'].getVal()
-                    fit_info[name]['sigma_unc'] = self.fit_model[name]['par_sigma'].getError()
-            except Exception as e:
-                if self.verbose:
-                    logger(f"Could not get sigma: {e}", "WARNING")
-                fit_info[name]['sigma'] = -1.
-                fit_info[name]['sigma_unc'] = -1.
+                    comp_idx = comp['idx']
+                    for par_name, par_val in bkg_pars_list[comp_idx].items():
+                        bkg_pars[f"{par_name}_{name}"] = par_val
+                        bkg_pars_uncs[f"{par_name}_{name}"] = (
+                            bkg_pars_uncs_list[comp_idx][par_name]
+                        )
 
-            signal_pars = {}
-            signal_pars_uncs = {}
-            bkg_pars = {}
-            bkg_pars_uncs = {}
-            if self.minimize_flarefly:
-                signal_pars_list = self.fitter.get_signal_pars()
-                signal_pars_uncs_list = self.fitter.get_signal_pars_uncs()
-                bkg_pars_list = self.fitter.get_bkg_pars()
-                bkg_pars_uncs_list = self.fitter.get_bkg_pars_uncs()
-                signal_pars
-                for i_comp, (name, comp) in enumerate(self.fit_model.items()):
-                    if comp['type'] == 'sgn':
-                        for par_name, par_val in signal_pars_list[comp['idx']].items():
-                            signal_pars[f"{par_name}_{name}"] = par_val
-                            signal_pars_uncs[f"{par_name}_{name}"] = signal_pars_uncs_list[comp['idx']][par_name]
-                    else:
-                        for par_name, par_val in bkg_pars_list[comp['idx']].items():
-                            bkg_pars[f"{par_name}_{name}"] = par_val
-                            bkg_pars_uncs[f"{par_name}_{name}"] = bkg_pars_uncs_list[comp['idx']][par_name]
-            else:
-                for name, comp in self.fit_model.items():
-                    if comp['type'] == 'sgn':
-                        for par in comp['pdf'].getParameters(self.data):
-                            signal_pars[par.GetName()] = par.getVal()
-                            signal_pars_uncs[par.GetName()] = par.getError()
-                    else:
-                        for par in comp['pdf'].getParameters(self.data):
-                            bkg_pars[par.GetName()] = par.getVal()
-                            bkg_pars_uncs[par.GetName()] = par.getError()
+            # Signal information
+            for name, comp in self.fit_model.items():
 
-        return fit_info, signal_pars, signal_pars_uncs, bkg_pars, bkg_pars_uncs
+                if comp['type'] != 'sgn':
+                    continue
+
+                fit_info[name] = {}
+                sgn_idx = comp['idx']
+
+                # Raw yield
+                ry, ry_unc = self.fitter.get_raw_yield(sgn_idx)
+                fit_info[name]['ry'] = ry
+                fit_info[name]['ry_unc'] = ry_unc
+                # Bin-counting yield
+                ry_bc, ry_bc_unc = self.fitter.get_raw_yield_bincounting(sgn_idx, nsigma=5)
+                fit_info[name]['ry_bin_counting'] = ry_bc
+                fit_info[name]['ry_bin_counting_unc'] = ry_bc_unc
+                # Significance
+                signif, signif_unc = self.fitter.get_significance(sgn_idx)
+                fit_info[name]['signif'] = signif
+                fit_info[name]['signif_unc'] = signif_unc
+                # Signal over background
+                s_over_b, s_over_b_unc = (self.fitter.get_signal_over_background(sgn_idx))
+                fit_info[name]['s_over_b'] = s_over_b
+                fit_info[name]['s_over_b_unc'] = s_over_b_unc
+                # Mean
+                fit_info[name]['mean'] = (self.fitter.get_signal_pars()[sgn_idx]['mean'])
+                fit_info[name]['mean_unc'] = (self.fitter.get_signal_pars_uncs()[sgn_idx]['mean'])
+                # Sigma
+                fit_info[name]['sigma'] = (self.fitter.get_signal_pars()[sgn_idx]['sigma'])
+                fit_info[name]['sigma_unc'] = (self.fitter.get_signal_pars_uncs()[sgn_idx]['sigma'])
+
+        # ROOFIT
+        else:
+
+            # Chi2 and NDF
+            chi2_obj = self.model.createChi2(
+                self.data,
+                ROOT.RooFit.Range("fit"),
+                ROOT.RooFit.NumCPU(1)
+            )
+            chi2 = float(chi2_obj.getVal())
+
+            n_bins = (
+                self.hist.GetXaxis().FindBin(self.fit_range_max)
+                - self.hist.GetXaxis().FindBin(self.fit_range_min) + 1
+            )
+            n_free = int(self.fit_result.floatParsFinal().getSize())
+            ndf = max(n_bins - n_free, 1)
+
+            fit_info['chi2'] = chi2
+            fit_info['chi2_over_ndf'] = chi2 / ndf
+
+            bkg_yield = self.fit_model['Comb. bkg']['yield'].getVal()
+
+            # Extract fit parameters
+            for name, comp in self.fit_model.items():
+
+                parameters = comp['pdf'].getParameters(self.data)
+
+                for par in parameters:
+                    par_name = par.GetName()
+
+                    if comp['type'] == 'sgn':
+                        signal_pars[par_name] = par.getVal()
+                        signal_pars_uncs[par_name] = par.getError()
+                    else:
+                        bkg_pars[par_name] = par.getVal()
+                        bkg_pars_uncs[par_name] = par.getError()
+
+            # Signal information
+            for name, comp in self.fit_model.items():
+
+                if comp['type'] != 'sgn':
+                    continue
+
+                fit_info[name] = {}
+
+                # Raw yield
+                fit_info[name]['ry'] = comp['yield'].getVal()
+                fit_info[name]['ry_unc'] = comp['yield'].getError()
+
+                # Bin-counting yield
+                fit_info[name]['ry_bin_counting'] = -1
+                fit_info[name]['ry_bin_counting_unc'] = -1
+
+                # Significance
+                # S / sqrt(S + B)
+                signal_yield = comp['yield'].getVal()
+                signif = signal_yield / np.sqrt(signal_yield + bkg_yield)
+                fit_info[name]['signif'] = signif
+                fit_info[name]['signif_unc'] = 0.0  # TODO: propagate uncertainty
+
+                # Mean
+                fit_info[name]['mean'] = comp['par_mu'].getVal()
+                fit_info[name]['mean_unc'] = comp['par_mu'].getError()
+                # Sigma
+                fit_info[name]['sigma'] = comp['par_sigma'].getVal()
+                fit_info[name]['sigma_unc'] = comp['par_sigma'].getError()
+
+        return (fit_info, signal_pars, signal_pars_uncs, bkg_pars, bkg_pars_uncs)
+
 
     def reset(self):
         logger(f"############## Resetting fitter ##############", "INFO")
@@ -1342,3 +1402,124 @@ class RawYieldFitter:
             self.n_pdfs_sgn += 1
         else:
             self.n_pdfs_bkg += 1
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    # def get_fit_info(self):
+
+    #     fit_info = {}
+    #     try:
+    #         if self.minimize_roofit:
+    #             # RooFit binned fit: chi2 from model vs data (createChi2)
+    #             chi2_obj = self.model.createChi2(self.data, ROOT.RooFit.Range("fit"), ROOT.RooFit.NumCPU(1))
+    #             chi2_val = float(chi2_obj.getVal())
+    #             n_bins = self.hist.GetXaxis().FindBin(self.fit_range_max) - self.hist.GetXaxis().FindBin(self.fit_range_min) + 1
+    #             n_free = int(self.fit_result.floatParsFinal().getSize())
+    #             ndf = max(n_bins - n_free, 1)
+    #             fit_info['chi2'] = chi2_val
+    #             fit_info['chi2_over_ndf'] = chi2_val / ndf
+    #         else:
+    #             fit_info['chi2'] = float(self.fitter.get_chi2())
+    #             fit_info['chi2_over_ndf'] = float(self.fitter.get_chi2())/self.fitter.get_ndf()
+    #     except Exception as e:
+    #         if self.verbose:
+    #             logger(f"Could not get chi2: {e}", "WARNING")
+    #         fit_info['chi2'] = -1.
+    #         fit_info['chi2_over_ndf'] = -1.
+
+    #     for i_sgn_func, (name, sgn_func) in enumerate(self.fit_model.items()):
+    #         if sgn_func['type'] != 'sgn':
+    #             continue
+    #         fit_info[name] = {}
+    #         sgn_func_idx = self.fit_model[name]['idx']
+    #         try:
+    #             if self.minimize_flarefly:
+    #                 fit_info[name]['ry'] = self.fitter.get_raw_yield(sgn_func_idx)[0]
+    #                 fit_info[name]['ry_unc'] = self.fitter.get_raw_yield(sgn_func_idx)[1]
+    #             else:
+    #                 fit_info[name]['ry'] = self.fit_model[name]['yield'].getVal()
+    #                 fit_info[name]['ry_unc'] = self.fit_model[name]['yield'].getError()
+    #         except Exception as e:
+    #             if self.verbose:
+    #                 logger(f"Could not get raw yield: {e}", "WARNING")
+    #             fit_info[name]['ry'] = -1.
+    #             fit_info[name]['ry_unc'] = -1.
+    #         try:
+    #             fit_info[name]['ry_bin_counting'] = self.fitter.get_raw_yield_bincounting(sgn_func_idx, nsigma=5)[0]
+    #             fit_info[name]['ry_bin_counting_unc'] = self.fitter.get_raw_yield_bincounting(sgn_func_idx, nsigma=5)[1]
+    #         except Exception as e:
+    #             if self.verbose:
+    #                 logger(f"Could not get raw yield from bin counting: {e}", "WARNING")
+    #             fit_info[name]['ry_bin_counting'] = -1.
+    #             fit_info[name]['ry_bin_counting_unc'] = -1.
+    #         try:
+    #             fit_info[name]['signif'] = self.fitter.get_significance(sgn_func_idx)[0]
+    #             fit_info[name]['signif_unc'] = self.fitter.get_significance(sgn_func_idx)[1]
+    #         except Exception as e:
+    #             if self.verbose:
+    #                 logger(f"Could not get significance: {e}", "WARNING")
+    #             fit_info[name]['signif'] = -1.
+    #             fit_info[name]['signif_unc'] = -1.
+    #         try:
+    #             fit_info[name]['s_over_b'] = self.fitter.get_signal_over_background(sgn_func_idx)[0]
+    #             fit_info[name]['s_over_b_unc'] = self.fitter.get_signal_over_background(sgn_func_idx)[1]
+    #         except Exception as e:
+    #             if self.verbose:
+    #                 logger(f"Could not get signal over background: {e}", "WARNING")
+    #             fit_info[name]['s_over_b'] = -1.
+    #             fit_info[name]['s_over_b_unc'] = -1.
+    #         try:
+    #             if self.minimize_flarefly:
+    #                 fit_info[name]['sigma'] = self.fitter.get_signal_pars()[sgn_func_idx]['sigma']
+    #                 fit_info[name]['sigma_unc'] = self.fitter.get_signal_pars_uncs()[sgn_func_idx]['sigma']
+    #             else:
+    #                 fit_info[name]['sigma'] = self.fit_model[name]['par_sigma'].getVal()
+    #                 fit_info[name]['sigma_unc'] = self.fit_model[name]['par_sigma'].getError()
+    #         except Exception as e:
+    #             if self.verbose:
+    #                 logger(f"Could not get sigma: {e}", "WARNING")
+    #             fit_info[name]['sigma'] = -1.
+    #             fit_info[name]['sigma_unc'] = -1.
+
+    #         signal_pars = {}
+    #         signal_pars_uncs = {}
+    #         bkg_pars = {}
+    #         bkg_pars_uncs = {}
+    #         if self.minimize_flarefly:
+    #             signal_pars_list = self.fitter.get_signal_pars()
+    #             signal_pars_uncs_list = self.fitter.get_signal_pars_uncs()
+    #             bkg_pars_list = self.fitter.get_bkg_pars()
+    #             bkg_pars_uncs_list = self.fitter.get_bkg_pars_uncs()
+    #             signal_pars
+    #             for i_comp, (name, comp) in enumerate(self.fit_model.items()):
+    #                 if comp['type'] == 'sgn':
+    #                     for par_name, par_val in signal_pars_list[comp['idx']].items():
+    #                         signal_pars[f"{par_name}_{name}"] = par_val
+    #                         signal_pars_uncs[f"{par_name}_{name}"] = signal_pars_uncs_list[comp['idx']][par_name]
+    #                 else:
+    #                     for par_name, par_val in bkg_pars_list[comp['idx']].items():
+    #                         bkg_pars[f"{par_name}_{name}"] = par_val
+    #                         bkg_pars_uncs[f"{par_name}_{name}"] = bkg_pars_uncs_list[comp['idx']][par_name]
+    #         else:
+    #             for name, comp in self.fit_model.items():
+    #                 if comp['type'] == 'sgn':
+    #                     for par in comp['pdf'].getParameters(self.data):
+    #                         signal_pars[par.GetName()] = par.getVal()
+    #                         signal_pars_uncs[par.GetName()] = par.getError()
+    #                 else:
+    #                     for par in comp['pdf'].getParameters(self.data):
+    #                         bkg_pars[par.GetName()] = par.getVal()
+    #                         bkg_pars_uncs[par.GetName()] = par.getError()
+
+    #     return fit_info, signal_pars, signal_pars_uncs, bkg_pars, bkg_pars_uncs

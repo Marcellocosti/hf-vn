@@ -63,6 +63,7 @@ def compute_eff(config, inputFile, batch=False):
 
     #_____________________________________________________________________________________
     # Load input files
+    print(f"Loading input file: {inputFile}")
     infile = ROOT.TFile.Open(inputFile)
     ptBins = config['ptbins']
     nPtBins = len(ptBins)
@@ -91,7 +92,7 @@ def compute_eff(config, inputFile, batch=False):
     # Compute efficiency
     for iPt, (ptMin, ptMax) in enumerate(zip(ptBins[:-1], ptBins[1:])):
         ## get input histograms, adjustments needed for reflections?
-        pt_label = f'pt_{int(ptMin*10)}_{int(ptMax*10)}'
+        pt_label = f'pt_{int(ptMin*100)}_{int(ptMax*100)}'
         hRecoPrompt = infile.Get(f'{pt_label}/hPromptPt')
         hRecoFD = infile.Get(f'{pt_label}/hFDPt')
         hGenPrompt = infile.Get(f'{pt_label}/hPromptGenPt')
@@ -139,9 +140,12 @@ def compute_eff(config, inputFile, batch=False):
 
     #_____________________________________________________________________________________
     # Save output
-    outFileName = os.path.join(os.path.dirname(os.path.dirname(inputFile)),
-                               'effs',
-                               os.path.basename(inputFile).replace('proj', 'eff'))
+    if 'central' in os.path.basename(inputFile):
+        outFileName = os.path.join(os.path.dirname(inputFile), os.path.basename(inputFile).replace('proj', 'eff'))
+    else:
+        outFileName = os.path.join(os.path.dirname(os.path.dirname(inputFile)),
+                                   'effs',
+                                   os.path.basename(inputFile).replace('proj', 'eff'))
     os.makedirs(os.path.dirname(outFileName), exist_ok=True)
     outFile = TFile(outFileName, 'recreate')
     hEffPrompt.Write()

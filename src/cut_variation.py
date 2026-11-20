@@ -367,7 +367,8 @@ def minimise_chi2(config, ptmins, ptmaxs, hRawYields, hEffPrompt, hEffFD, inputP
     cFinalResAllPt.SaveAs(f'{outDir}/FinalResAllPt.pdf')
 
 
-def compute_frac_cut_var(config_flow, inputPathRy, inputPathEff, batch=False):
+
+def compute_frac_cut_var(config_flow, inputPathRy, inputPathEff, corrected_yields=False, batch=False):
 
     gROOT.SetBatch(batch)
     gStyle.SetPaintTextFormat("4.2f")
@@ -393,12 +394,13 @@ def compute_frac_cut_var(config_flow, inputPathRy, inputPathEff, batch=False):
     for inFileNameRawYield, inFileNameEff in zip(rawYieldFiles, effFiles):
 
         inFileRawYield = TFile.Open(inFileNameRawYield)
+        rawYieldsHistName = 'hRawYieldsSimFit' if not corrected_yields else 'hRawYields'
         # if hRawYieldsSimFit not in file, skip it
-        if not inFileRawYield.GetListOfKeys().Contains('hRawYieldsSimFit'):
-            logger(f'File {inFileNameRawYield} does not contain hRawYieldsSimFit, skipping.', level='WARNING')
+        if not inFileRawYield.GetListOfKeys().Contains(rawYieldsHistName):
+            logger(f'File {inFileNameRawYield} does not contain {rawYieldsHistName}, skipping.', level='WARNING')
             continue
-        hRawYields.append(inFileRawYield.Get('hRawYieldsSimFit'))
-        
+        hRawYields.append(inFileRawYield.Get(rawYieldsHistName))
+        print(f'hRawYields: {hRawYields}')
         inFileEff = TFile.Open(inFileNameEff)
         hEffPrompt.append(inFileEff.Get('hEffPrompt'))
         hEffFD.append(inFileEff.Get('hEffFD'))
@@ -443,9 +445,11 @@ if __name__ == "__main__":
                         default="input", help="input path to the raw yields")
     parser.add_argument("infilePathEff", metavar="text",
                         default="input", help="input path to the efficiencies")
+    parser.add_argument("--corrected_yields", "-corr_yields", action="store_true",
+                        help="Use inputs from corrected yields analysis")
     parser.add_argument("--batch", "-b", action="store_true",
                         help="run in batch mode")
     args = parser.parse_args()
 
     compute_frac_cut_var(args.config_flow, args.infilePathRy, args.infilePathEff,
-                         batch=args.batch)
+                         args.corrected_yields, batch=args.batch)

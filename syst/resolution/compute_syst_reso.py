@@ -223,7 +223,7 @@ def compute_cent_diff_rys(config, i_pt, pt_min, pt_max, bkg_max, cent_intervals)
 
     # Retrieve sparse
     if config.get('UseSparses'):
-        sparses_flow, _, _, axes = get_pt_preprocessed_sparses(config, pt_str)
+        sparses_flow, _, _, axes = get_pt_preprocessed_sparses(config, pt_str, "FlowSP")
         if 'Cent' not in axes['FlowSP']:
             logger("Centrality axis not found, re-run preprocess including it!", level='FATAL')
         sparse_flow = sparses_flow['FlowSP']

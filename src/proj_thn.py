@@ -95,33 +95,37 @@ def proj_multitrial(config, multitrial_folder, workers, resolution):
             multitrial_dirs
         )
 
-def proj_data(i_bin, sparse, axes, resolution, proj_cfg, writeopt):
+def proj_data(i_bin, sparse, axes, resolution, proj_cfg, sparse_type, writeopt):
 
     proj_vars = list(proj_cfg.get('ProjVars', []))
-    for var in ('Mass', 'Sp'):
+    mandatory_vars = ['Mass', 'Sp'] if sparse_type == 'FlowSp' else ['Mass']
+    for var in mandatory_vars:
         if var not in proj_vars:
             proj_vars.append(var)
-    proj_axes = [axes['FlowSP'][var] for var in proj_vars]
+    print(f"sparse_type: {sparse_type}, proj_vars: {proj_vars}")
+    proj_axes = [axes[sparse_type][var] for var in proj_vars]
 
     for var, ax in zip(proj_vars, proj_axes):
         hist_var = sparse.Projection(ax)
+        print(f"Projected {var} for sparse_type {sparse_type} in bin {i_bin}: {hist_var.GetName()}")
         hist_var.Write(f'h{var.capitalize()}Data', writeopt)
 
-    hist_vn_sp = get_vn_versus_mass(sparse, proj_cfg['VnVsMassBins'][i_bin], axes['FlowSP']['Mass'], axes['FlowSP']['Sp'])
-    if resolution is not None:
-        hist_vn_sp.Scale(1/resolution) # Correct for resolution
-    hist_vn_sp.Write('hVnVsMassData', writeopt)
+    if sparse_type == 'FlowSp':
+        hist_vn_sp = get_vn_versus_mass(sparse, proj_cfg['VnVsMassBins'][i_bin], axes[sparse_type]['Mass'], axes[sparse_type]['Sp'])
+        if resolution is not None:
+            hist_vn_sp.Scale(1/resolution) # Correct for resolution
+        hist_vn_sp.Write('hVnVsMassData', writeopt)
 
-    # Save a TH2 of (Mass, Sp) for the multitrial systematic
-    mass_lowest_bin, mass_highest_bin, sp_lowest_bin, sp_highest_bin = -1, 1e10, -1, 1e10
-    hist_mass_sp = sparse.Projection(axes['FlowSP']['Sp'], axes['FlowSP']['Mass'])
-    sp_lowest_bin = hist_mass_sp.ProjectionY().FindFirstBinAbove(0)
-    sp_highest_bin = hist_mass_sp.ProjectionY().FindLastBinAbove(0)
-    mass_lowest_bin = hist_mass_sp.ProjectionX().FindFirstBinAbove(0)
-    mass_highest_bin = hist_mass_sp.ProjectionX().FindLastBinAbove(0)
-    hist_mass_sp.GetXaxis().SetRange(mass_lowest_bin, mass_highest_bin)
-    hist_mass_sp.GetYaxis().SetRange(sp_lowest_bin, sp_highest_bin)
-    hist_mass_sp.Write('hMassSpData', writeopt)
+        # Save a TH2 of (Mass, Sp) for the multitrial systematic
+        mass_lowest_bin, mass_highest_bin, sp_lowest_bin, sp_highest_bin = -1, 1e10, -1, 1e10
+        hist_mass_sp = sparse.Projection(axes[sparse_type]['Sp'], axes[sparse_type]['Mass'])
+        sp_lowest_bin = hist_mass_sp.ProjectionY().FindFirstBinAbove(0)
+        sp_highest_bin = hist_mass_sp.ProjectionY().FindLastBinAbove(0)
+        mass_lowest_bin = hist_mass_sp.ProjectionX().FindFirstBinAbove(0)
+        mass_highest_bin = hist_mass_sp.ProjectionX().FindLastBinAbove(0)
+        hist_mass_sp.GetXaxis().SetRange(mass_lowest_bin, mass_highest_bin)
+        hist_mass_sp.GetYaxis().SetRange(sp_lowest_bin, sp_highest_bin)
+        hist_mass_sp.Write('hMassSpData', writeopt)
 
 def proj_mc_reco(sparses_reco, sPtWeightsD, sPtWeightsB, Bspeciesweights, writeopt, save_centrality=False):
 
@@ -129,6 +133,8 @@ def proj_mc_reco(sparses_reco, sPtWeightsD, sPtWeightsB, Bspeciesweights, writeo
         if key != 'RecoPrompt' and key != 'RecoFD':
             sparse.Projection(axes[key]['Mass']).Write(f'h{key}Mass')
             sparse.Projection(axes[key]['Pt']).Write(f'h{key}Pt')
+
+    print(f"sparses_reco: {sparses_reco}")
 
     hMassPrompt = sparses_reco['RecoPrompt'].Projection(axes['RecoPrompt']['Mass'])
     hMassPrompt.SetName(f'hPromptMass_{pt_min}_{pt_max}')
@@ -283,6 +289,8 @@ if __name__ == "__main__":
                         type=int, default=1, help="Number of workers for multitrial projections")
     parser.add_argument("--outputDir", "-o", metavar="text",
                         default="", help="output directory, used only for directly running the script")
+    parser.add_argument("--corrected_yields", "-corr_yields", action="store_true",
+                        help="Produce yml files for correlated cuts")
     args = parser.parse_args()
 
     with open(args.config, 'r') as ymlCfgFile:
@@ -332,10 +340,26 @@ if __name__ == "__main__":
 
     with open(args.cutsetConfig, 'r') as ymlCutSetFile:
         cutSetCfg = yaml.load(ymlCutSetFile, yaml.FullLoader)
-        iCut = f"{int(cutSetCfg['icutset']):02d}"
+        if args.corrected_yields:
+            logger("Running projections for central cutset", level='INFO')
+            data_sparse_type = "Data"
+        else:
+            data_sparse_type = "FlowSp"
 
-    outDir = os.path.join(os.path.dirname(os.path.dirname(args.cutsetConfig)), 'projs') if args.outputDir == "" else args.outputDir
+        if cutSetCfg['icutset'] == 'central':
+            iCut = 'central'
+        else:
+            iCut = f"{int(cutSetCfg['icutset']):02d}"
+
+    if args.outputDir == "":
+        if iCut == 'central':
+            outDir = os.path.join(os.path.dirname(args.cutsetConfig))
+        else:
+            outDir = os.path.join(os.path.dirname(os.path.dirname(args.cutsetConfig)), 'projs')
+    else:
+        outDir = args.outputDir
     outfilePath = os.path.join(outDir, f"proj_{iCut}.root")
+    logger(f"Output file will be {outfilePath}", level='INFO')
     os.makedirs(outDir, exist_ok=True)
 
     if operations.get("proj_data") or operations.get("proj_mc"):
@@ -369,13 +393,13 @@ if __name__ == "__main__":
             logger(f'Projecting distributions for {pt_min:.1f} < pT < {pt_max:.1f} GeV/c')
             pt_label = f"pt_{int(pt_min*100)}_{int(pt_max*100)}"
             make_dir_root_file(pt_label, outfile)
-            sparse_flow, sparses_reco, sparses_gen, axes = get_pt_preprocessed_sparses(config, pt_label)
-
+            sparse_data, sparses_reco, sparses_gen, axes = get_pt_preprocessed_sparses(config, pt_label, data_sparse_type)
+            print(f"sparses_reco: {sparses_reco}")
             outfile.cd(pt_label)
             if operations.get("proj_data"):
-                sparse_flow["FlowSP"].GetAxis(axes['FlowSP']['ScoreFD']).SetRangeUser(fd_min, fd_max)
-                sparse_flow["FlowSP"].GetAxis(axes['FlowSP']['ScoreBkg']).SetRangeUser(bkg_min, bkg_max)
-                proj_data(i_pt, sparse_flow["FlowSP"], axes, resolution, config["projections"], write_opt_data)
+                sparse_data[data_sparse_type].GetAxis(axes[data_sparse_type]['ScoreFD']).SetRangeUser(fd_min, fd_max)
+                sparse_data[data_sparse_type].GetAxis(axes[data_sparse_type]['ScoreBkg']).SetRangeUser(bkg_min, bkg_max)
+                proj_data(i_pt, sparse_data[data_sparse_type], axes, resolution, config["projections"], data_sparse_type, write_opt_data)
                 logger("Projected data!")
 
             if operations.get("proj_mc"):
@@ -433,3 +457,4 @@ if __name__ == "__main__":
             bar()
 
     outfile.Close()
+    print(f"Projections completed! Output file: {outfilePath}")

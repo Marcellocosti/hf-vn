@@ -156,7 +156,6 @@ def process_sparse(i_file, infile_path, full_cfg, sparse_cfg, prep_out_dir, inpu
         thr_lo = get_ese_thresholds(ese_cfg['quantile_file'], ese_cfg['det'], q_lo)
         thr_hi = get_ese_thresholds(ese_cfg['quantile_file'], ese_cfg['det'], q_hi)
     sparse_type, sparse_path = sparse_cfg['name'], sparse_cfg['path']
-    sparse_dir, sparse_name = sparse_path.split('/')[0], sparse_path.split('/')[1]
 
     logger(f"Projecting sparse {sparse_cfg['name']} for file {i_file} into pT bins ({pt_mins} - {pt_maxs}) with bkg cuts {bkg_maxs}", level='INFO')
     for i_pt, (pt_min, pt_max, bkg_max) in enumerate(zip(pt_mins, pt_maxs, bkg_maxs)):
@@ -352,6 +351,14 @@ if __name__ == "__main__":
 
             else:
                 logger("No sparses or trees found in the configuration for pre-processing", "ERROR")
+
+            # Throw exceptions
+            for task in concurrent.futures.as_completed(tasks_sparses if input_cfg.get('sparses') else tasks_trees):
+                try:
+                    task.result()
+                except Exception as e:
+                    logger(f"Error processing file: {e}", "ERROR")
+                    raise
 
             # Dump file_paths used
             dump_file_paths = f"{output_dir}/preprocess/file_paths_{input_cfg['outdir']}.txt"
