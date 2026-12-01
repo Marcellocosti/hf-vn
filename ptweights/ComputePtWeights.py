@@ -73,13 +73,15 @@ def compute_pt_weights(cfg):
     # Retrieve sparse inputs
     #___________________________________________________________________________________________________________________________
     for sparses_cfg in cfg['preprocess']['inputs']:
+        print(f"Processing sparses_cfg: {sparses_cfg['outdir']}")
         if not 'sparses' in sparses_cfg:
+            print(f"No 'sparses' key found in sparses_cfg: {sparses_cfg['outdir']}. Skipping this configuration.")
             continue
         for sparse_cfg in sparses_cfg['sparses']:
-            if sparse_cfg['name'] == 'GenPrompt':
+            if 'GenPrompt' in sparse_cfg['name']:
                 sparse_gen_prompt = sparse_cfg
                 sparse_file_path = get_input_paths(sparses_cfg['files'], "AnalysisResults")[0]
-            if sparse_cfg['name'] == 'GenFD':
+            if 'GenFD' in sparse_cfg['name']:
                 sparse_gen_FD = sparse_cfg
                 sparse_file_path = get_input_paths(sparses_cfg['files'], "AnalysisResults")[0]
 
@@ -133,6 +135,8 @@ def compute_pt_weights(cfg):
     logger('MC input loaded', level='INFO')
     # load models predictions
     #___________________________________________________________________________________________________________________________
+    # Now, produce the pT weights for the D mesons and B mesons for each different model prediction
+
     sCharmFONLL, _, ptMinCharmFONLL, ptMaxCharmFONLL = ReadFONLL(cfg_pt_weights['CharmPtShapeFONLL'], True, charmSpecie)
     sBeautyFONLL, _, ptMinBeautyFONLL, ptMaxBeautyFONLL = ReadFONLL(cfg_pt_weights['BeautyPtShapeFONLL'], True, 'B')
     sCharmTAMU, _, PtMinCharmTAMU, ptMaxCharmTAMU = ReadTAMU(cfg_pt_weights['CharmRaaTAMU'])
@@ -334,7 +338,7 @@ def compute_pt_weights(cfg):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Arguments')
-    parser.add_argument("cfg", type=str, help="flow cfg file")
+    parser.add_argument("cfg", type=str, help="cfg file")
     args = parser.parse_args()
 
     compute_pt_weights(args.cfg)

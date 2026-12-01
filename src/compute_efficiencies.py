@@ -69,6 +69,25 @@ def compute_eff(config, inputFile, batch=False):
     nPtBins = len(ptBins)
 
     #_____________________________________________________________________________________
+    # Compute the efficiency separately for each reweighting scenario
+    reweight_types = {
+        "Plain": "_noweights",
+        "PvContrib": "_pvContrib",
+        "Pt": "_pt{charm_type}",
+        "PvContribPt": "_pvContrib_pt{charm_type}",
+    }
+
+    default_eff_type = config['efficiency_type']
+    if default_eff_type not in reweight_types:
+        raise ValueError(f"Invalid efficiency_type '{default_eff_type}' in config. "
+                         f"Valid options are: {list(reweight_types.keys())}")
+
+    #_____________________________________________________________________________________
+    # Loop over reweighting types and compute efficiency for each in separate subfolders,
+    # then maintain the current output structure for the reweight type selected as default
+
+
+    #_____________________________________________________________________________________
     # define histograms
     hEffPrompt       = TH1F('hEffPrompt',       ';#it{p}_{T} (GeV/#it{c}); Efficiency',     nPtBins-1, np.asarray(ptBins, 'd'))
     hEffFD           = TH1F('hEffFD',           ';#it{p}_{T} (GeV/#it{c}); Efficiency',     nPtBins-1, np.asarray(ptBins, 'd'))
@@ -161,59 +180,6 @@ def compute_eff(config, inputFile, batch=False):
     infile.Close()
 
 
-def compute_cent_diff_eff(config, inputFile, batch=False):
-    '''
-    Method to compute centrality-differential efficiency from input file
-
-    Parameters
-    ----------
-    - config_file: configuration file
-    - inputFile: input file with histograms
-    - batch: run in batch mode
-    '''
-
-    if config['projections'].get('CentDiffBinsMCYieldsStep', False) is False:
-        return
-
-    #_____________________________________________________________________________________
-    # Set batch mode
-    gROOT.SetBatch(batch)
-
-    #_____________________________________________________________________________________
-    # Load input files
-    infile = ROOT.TFile.Open(inputFile)
-    ptBins = config['ptbins']
-    nPtBins = len(ptBins)
-
-    out_file = inputFile.replace('projs', 'effs').replace('proj', 'eff_cent_diff')
-    outFile = TFile(out_file, 'recreate')
-    #_____________________________________________________________________________________
-    # Loop over ptBins
-    for iPt, (ptMin, ptMax) in enumerate(zip(ptBins[:-1], ptBins[1:])):
-        ## get input histograms, adjustments needed for reflections?
-        pt_label = f'pt_{int(ptMin*10)}_{int(ptMax*10)}'
-        infile.cd(pt_label)
-
-        # Retrieve centrality differential yields
-        hRecoPromptCentDiff = infile.Get(f'{pt_label}/hCentDiffYieldsRecoPrompt')
-        hRecoPromptCentDiff.SetTitle(';Centrality (%);Prompt Efficiency')
-        hRecoFDCentDiff     = infile.Get(f'{pt_label}/hCentDiffYieldsRecoFD')
-        hRecoFDCentDiff.SetTitle(';Centrality (%);Feed-down Efficiency')
-        hGenPromptCentDiff  = infile.Get(f'{pt_label}/hCentDiffYieldsGenPrompt')
-        hGenFDCentDiff      = infile.Get(f'{pt_label}/hCentDiffYieldsGenFD')
-
-        # Compute efficiencies
-        hRecoPromptCentDiff.Divide(hGenPromptCentDiff)
-        hRecoFDCentDiff.Divide(hGenFDCentDiff)
-
-        outFile.mkdir(pt_label)
-        outFile.cd(pt_label)
-        hRecoPromptCentDiff.Write('hCentDiffEffPrompt')
-        hRecoFDCentDiff.Write('hCentDiffEffFD')
-
-    outFile.Close()
-    infile.Close()
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Arguments")
     parser.add_argument("config", metavar="text",
@@ -229,12 +195,6 @@ if __name__ == "__main__":
         config = yaml.load(ymlconfig, yaml.FullLoader)
 
     compute_eff(
-            config=config,
-            inputFile=args.infileName,
-            batch=args.batch
-        )
-
-    compute_cent_diff_eff(
             config=config,
             inputFile=args.infileName,
             batch=args.batch

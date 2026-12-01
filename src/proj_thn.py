@@ -378,6 +378,15 @@ if __name__ == "__main__":
     # compute info for pt weights
     if operations.get("proj_mc"):
         sPtWeightsD, sPtWeightsB, Bspeciesweights = get_pt_weights(config["projections"]) if config['projections'].get('PtWeightsFile') else (None, None, None)
+        pvContribWeights = None
+        if config['projections'].get('PvContributorsPath') and config['projections'].get('PvContributorsHisto'):
+            pvContribFile = TFile.Open(config['projections']['PvContributorsPath'], 'r')
+            pvContribWeights = pvContribFile.Get(config['projections']['PvContributorsHisto'])
+            if not pvContribWeights:
+                logger(f"Pv contributors histogram {config['projections']['PvContributorsHisto']} not found in {config['projections']['PvContributorsPath']}", "ERROR")
+                sys.exit(1)
+            pvContribWeights.SetDirectory(0)
+            pvContribFile.Close()
 
     if operations.get("proj_data") and resolution is not None:
         outfile.cd()
@@ -407,52 +416,58 @@ if __name__ == "__main__":
                     i_sparse.GetAxis(axes[key]['ScoreBkg']).SetRangeUser(bkg_min, bkg_max)
                     i_sparse.GetAxis(axes[key]['ScoreFD']).SetRangeUser(fd_min, fd_max)
 
+                # If PvContributors axis is not found in the sparse, cannot apply Pv contributors weights
+                for key in ['RecoPrompt', 'RecoFD', 'GenPrompt', 'GenFD']:
+                    if axes[key].get('PvContributors', None) is None:
+                        logger(f"PvContributors axis not found in {key} sparse, cannot apply Pv contributors weights", "ERROR")
+                        sys.exit(1)
+
                 proj_mc_reco(sparses_reco, sPtWeightsD, sPtWeightsB, Bspeciesweights, write_opt_mc, save_centrality=proj_mc_cent_diff)
                 logger("Projected mc reco!")
                 proj_mc_gen(sparses_gen, sPtWeightsD, sPtWeightsB, Bspeciesweights, write_opt_mc, save_centrality=proj_mc_cent_diff)
                 logger("Projected mc gen!\n\n")
 
-                if proj_mc_cent_diff:
+                # if proj_mc_cent_diff:
 
-                    centStep = config['projections']['CentDiffBinsMCYieldsStep']
-                    centBins = list(np.arange(centLowLim, centMaxLim + centStep, centStep))
-                    hCentDiffYieldsRecoPrompt = TH1F("hCentDiffYieldsRecoPrompt", ";Centrality (%);Yield", len(centBins)-1, np.asarray(centBins, 'd'))
-                    hCentDiffYieldsRecoFD = TH1F("hCentDiffYieldsRecoFD", ";Centrality (%);Yield", len(centBins)-1, np.asarray(centBins, 'd'))
-                    hCentDiffYieldsGenPrompt = TH1F("hCentDiffYieldsGenPrompt", ";Centrality (%);Yield", len(centBins)-1, np.asarray(centBins, 'd'))
-                    hCentDiffYieldsGenFD = TH1F("hCentDiffYieldsGenFD", ";Centrality (%);Yield", len(centBins)-1, np.asarray(centBins, 'd'))
-                    for i_cent_bin, (cent_min, cent_max) in enumerate(zip(centBins[:-1], centBins[1:])):
-                        cent_label = f'cent_{int(cent_min)}_{int(cent_max)}'
-                        make_dir_root_file(f"{pt_label}/{cent_label}", outfile)
-                        outfile.cd(f"{pt_label}/{cent_label}")
-                        for key, i_sparse in sparses_reco.items():
-                            i_sparse.GetAxis(axes[key]['Cent']).SetRangeUser(cent_min, cent_max)
-                        for key, i_sparse in sparses_gen.items():
-                            i_sparse.GetAxis(axes[key]['Cent']).SetRangeUser(cent_min, cent_max)
+                #     centStep = config['projections']['CentDiffBinsMCYieldsStep']
+                #     centBins = list(np.arange(centLowLim, centMaxLim + centStep, centStep))
+                #     hCentDiffYieldsRecoPrompt = TH1F("hCentDiffYieldsRecoPrompt", ";Centrality (%);Yield", len(centBins)-1, np.asarray(centBins, 'd'))
+                #     hCentDiffYieldsRecoFD = TH1F("hCentDiffYieldsRecoFD", ";Centrality (%);Yield", len(centBins)-1, np.asarray(centBins, 'd'))
+                #     hCentDiffYieldsGenPrompt = TH1F("hCentDiffYieldsGenPrompt", ";Centrality (%);Yield", len(centBins)-1, np.asarray(centBins, 'd'))
+                #     hCentDiffYieldsGenFD = TH1F("hCentDiffYieldsGenFD", ";Centrality (%);Yield", len(centBins)-1, np.asarray(centBins, 'd'))
+                #     for i_cent_bin, (cent_min, cent_max) in enumerate(zip(centBins[:-1], centBins[1:])):
+                #         cent_label = f'cent_{int(cent_min)}_{int(cent_max)}'
+                #         make_dir_root_file(f"{pt_label}/{cent_label}", outfile)
+                #         outfile.cd(f"{pt_label}/{cent_label}")
+                #         for key, i_sparse in sparses_reco.items():
+                #             i_sparse.GetAxis(axes[key]['Cent']).SetRangeUser(cent_min, cent_max)
+                #         for key, i_sparse in sparses_gen.items():
+                #             i_sparse.GetAxis(axes[key]['Cent']).SetRangeUser(cent_min, cent_max)
 
-                        hPtPrompt, hPtFD = proj_mc_reco(sparses_reco, sPtWeightsD, sPtWeightsB, Bspeciesweights, write_opt_mc, save_centrality=True)
-                        hCentDiffYieldsRecoPrompt.SetBinContent(i_cent_bin+1, hPtPrompt.Integral())
-                        hCentDiffYieldsRecoFD.SetBinContent(i_cent_bin+1, hPtFD.Integral())
-                        hGenPtPrompt, hGenPtFD = proj_mc_gen(sparses_gen, sPtWeightsD, sPtWeightsB, Bspeciesweights, write_opt_mc, save_centrality=True)
-                        hCentDiffYieldsGenPrompt.SetBinContent(i_cent_bin+1, hGenPtPrompt.Integral())
-                        hCentDiffYieldsGenFD.SetBinContent(i_cent_bin+1, hGenPtFD.Integral())
-                        logger(f"Projected mc reco and gen for cent {cent_min}-{cent_max}!", "INFO")
+                #         hPtPrompt, hPtFD = proj_mc_reco(sparses_reco, sPtWeightsD, sPtWeightsB, Bspeciesweights, write_opt_mc, save_centrality=True)
+                #         hCentDiffYieldsRecoPrompt.SetBinContent(i_cent_bin+1, hPtPrompt.Integral())
+                #         hCentDiffYieldsRecoFD.SetBinContent(i_cent_bin+1, hPtFD.Integral())
+                #         hGenPtPrompt, hGenPtFD = proj_mc_gen(sparses_gen, sPtWeightsD, sPtWeightsB, Bspeciesweights, write_opt_mc, save_centrality=True)
+                #         hCentDiffYieldsGenPrompt.SetBinContent(i_cent_bin+1, hGenPtPrompt.Integral())
+                #         hCentDiffYieldsGenFD.SetBinContent(i_cent_bin+1, hGenPtFD.Integral())
+                #         logger(f"Projected mc reco and gen for cent {cent_min}-{cent_max}!", "INFO")
 
-                    logger("\n\n")
-                    outfile.cd(pt_label)
-                    hCentDiffYieldsRecoPrompt.Sumw2()
-                    hCentDiffYieldsRecoPrompt.Write("hCentDiffYieldsRecoPrompt", write_opt_mc)
-                    hCentDiffYieldsRecoFD.Sumw2()
-                    hCentDiffYieldsRecoFD.Write("hCentDiffYieldsRecoFD", write_opt_mc)
-                    hCentDiffYieldsGenPrompt.Sumw2()
-                    hCentDiffYieldsGenPrompt.Write("hCentDiffYieldsGenPrompt", write_opt_mc)
-                    hCentDiffYieldsGenFD.Sumw2()
-                    hCentDiffYieldsGenFD.Write("hCentDiffYieldsGenFD", write_opt_mc)
+                #     logger("\n\n")
+                #     outfile.cd(pt_label)
+                #     hCentDiffYieldsRecoPrompt.Sumw2()
+                #     hCentDiffYieldsRecoPrompt.Write("hCentDiffYieldsRecoPrompt", write_opt_mc)
+                #     hCentDiffYieldsRecoFD.Sumw2()
+                #     hCentDiffYieldsRecoFD.Write("hCentDiffYieldsRecoFD", write_opt_mc)
+                #     hCentDiffYieldsGenPrompt.Sumw2()
+                #     hCentDiffYieldsGenPrompt.Write("hCentDiffYieldsGenPrompt", write_opt_mc)
+                #     hCentDiffYieldsGenFD.Sumw2()
+                #     hCentDiffYieldsGenFD.Write("hCentDiffYieldsGenFD", write_opt_mc)
 
-                    # Restore full cent range
-                    for key, i_sparse in sparses_reco.items():
-                        i_sparse.GetAxis(axes[key]['Cent']).SetRangeUser(centLowLim, centMaxLim)
-                    for key, i_sparse in sparses_gen.items():
-                        i_sparse.GetAxis(axes[key]['Cent']).SetRangeUser(centLowLim, centMaxLim)
+                #     # Restore full cent range
+                #     for key, i_sparse in sparses_reco.items():
+                #         i_sparse.GetAxis(axes[key]['Cent']).SetRangeUser(centLowLim, centMaxLim)
+                #     for key, i_sparse in sparses_gen.items():
+                #         i_sparse.GetAxis(axes[key]['Cent']).SetRangeUser(centLowLim, centMaxLim)
 
             bar()
 

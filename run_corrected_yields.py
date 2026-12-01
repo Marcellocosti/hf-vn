@@ -13,13 +13,16 @@ from pathlib import Path
 
 paths = {
 	"Preprocess": os.path.join(work_dir, "./src/pre_process.py"),
-	"WorkingPoint": os.path.join(work_dir, "./src/alternative_wp.py"),
+	"WorkingPoint": os.path.join(work_dir, "./src/working_point.py"),
 	"YamlCuts": os.path.join(work_dir, "./src/make_cutsets_cfgs.py"),
-	"Projections": os.path.join(work_dir, "./src/proj_thn.py"),
-	"Efficiencies": os.path.join(work_dir, "./src/compute_efficiencies.py"),
+	# "Projections": os.path.join(work_dir, "./src/proj_thn.py"),
+	"Projections": os.path.join(work_dir, "./src/proj_thn_rew_claude.py"),
+	"Efficiencies": os.path.join(work_dir, "./src/compute_efficiencies_chat.py"),
+	# "Efficiencies": os.path.join(work_dir, "./src/compute_efficiencies.py"),
 	"RawYields": os.path.join(work_dir, "./src/get_raw_yields.py"),
 	"CutVariation": os.path.join(work_dir, "./src/cut_variation.py"),
-	"DataDrivenFraction": os.path.join(work_dir, "./src/data_driven_fraction.py")
+	"DataDrivenFraction": os.path.join(work_dir, "./src/data_driven_fraction.py"),
+	"Luminosity": os.path.join(work_dir, "./luminosity/compute_luminosity.py"),
 }
 
 def make_yaml(ry_config, outdir, for_cut_variation=False):
@@ -99,41 +102,28 @@ def efficiencies(ry_config, outdir, nworkers, mCutSets, forCutVariation):
 		os.system(cmd)
 
 
-def get_raw_yields(ry_config, outdir, nworkers, mCutSets, forCutVariation):
+def get_raw_yields(ry_config, outdir, nworkers, forCutVariation):
 	logger("Raw yields will be extracted", level="INFO")
 
 	if forCutVariation:
-		print(f"Processing cut variation for {mCutSets} cutsets ...")
-		check_dir(f"{outdir}/cut_variation/raw_yields")
-		def run_raw_yield_extraction(i):
-			"""Run raw yield extraction for a given cutset index."""
-			iCutSet = f"{i:02d}"
-			print(f"\033[32mProcessing cutset {iCutSet}...\033[0m")
-
-			proj_cutset = f"{outdir}/cut_variation/projs/proj_{iCutSet}.root"
-			cfg_cutset = f"{outdir}/cut_variation/cutsets/cutset_{iCutSet}.yml"
-			cmd = (
-				f"python3 {paths['RawYields']} {ry_config} {cfg_cutset} {proj_cutset}"
-			)
-			logger(f"{cmd}", level="COMMAND")
-			os.system(cmd)
-
-		with concurrent.futures.ThreadPoolExecutor(max_workers=nworkers) as executor:
-			results_raw_yields = list(executor.map(run_raw_yield_extraction, range(mCutSets)))
-	
+		logger(f"Extracting raw yields for cut variation ...", level="INFO")
+		proj_cutset = f"{outdir}/cut_variation/projs/"
+		cfg_cutset = f"{outdir}/cut_variation/cutsets/"
+		options = "-cutvar"
 	else:
-		logger(f"Processing central selection ...", level="INFO")
+		logger(f"Extracting raw yields for central values ...", level="INFO")
+		proj_cutset = outdir
+		cfg_cutset = outdir
+		options = "-central"
 
-		proj_cutset = f"{outdir}/proj_central.root"
-		cfg_cutset = f"{outdir}/cutset_central.yml"
-		cmd = (
-			f"python3 {paths['RawYields']} {ry_config} {cfg_cutset} {proj_cutset} -w {nworkers}"
-		)
-		logger(f"{cmd}", level="COMMAND")
-		os.system(cmd)
+	cmd = (
+		f"python3 {paths['RawYields']} {ry_config} -w {nworkers} {options}"
+	)
+	logger(f"{cmd}", level="COMMAND")
+	os.system(cmd)
 
 
-def cut_variation(ry_config, outdir, operations=None):
+def run_cut_variation(ry_config, operations, nworkers, outdir):
 
 	logger("Cut variation will be performed", level="INFO")
 
@@ -163,7 +153,7 @@ def cut_variation(ry_config, outdir, operations=None):
 	#___________________________________________________________________________________________________________________________
 	# Raw yield fits
 	if operations.get('get_raw_yields', False):
-		get_raw_yields(ry_config, outdir, nworkers, mCutSets, forCutVariation=True)
+		get_raw_yields(ry_config, outdir, nworkers, forCutVariation=True)
 	else:
 		logger("Raw yields will not be extracted", level="WARNING")
 
@@ -196,18 +186,8 @@ def data_driven_fraction(outdir):
 
 def run_corrected_yields(ry_config, operations, nworkers, outdir):
 
-	# If cut variation is requested, perform it and return as the operations
-	# are referred to the correlated selections needed for it
 	#___________________________________________________________________________________________________________________________
-	# Cut variation
-	if operations.get('do_cut_variation'):
-		cut_variation(ry_config, outdir, operations=operations)
-		return
-	else:
-		logger("Cut variation will not be performed", level="WARNING")
-
-	#___________________________________________________________________________________________________________________________
-	# make yaml file
+	# Optimize working point
 	if operations.get('do_working_point', False):
 		logger("Working point optimization will be performed", level="INFO")
 		cmd = (
@@ -246,7 +226,7 @@ def run_corrected_yields(ry_config, operations, nworkers, outdir):
 	#___________________________________________________________________________________________________________________________
 	# Raw yields fit
 	if operations.get('get_raw_yields', False):
-		get_raw_yields(ry_config, outdir, nworkers, mCutSets, forCutVariation=False)
+		get_raw_yields(ry_config, outdir, nworkers, forCutVariation=False)
 	else:
 		logger("Raw yields will not be extracted", level="WARNING")
 
@@ -257,18 +237,33 @@ def run_corrected_yields(ry_config, operations, nworkers, outdir):
 	else:
 		logger("Data driven fraction will not be performed", level="WARNING")
 
+	#___________________________________________________________________________________________________________________________
+	# Compute luminosity
+	if operations.get('compute_luminosity', False):
+		logger("Luminosity will be computed", level="INFO")
+		cmd = (
+			f"python3 {paths['Luminosity']} -c {ry_config}"
+		)
+		logger(f"{cmd}", level="COMMAND")
+		os.system(cmd)
+	else:
+		logger("Luminosity will not be computed", level="WARNING")
+
+
 
 if __name__ == "__main__":
 	parser = argparse.ArgumentParser(description='Arguments')
 	parser.add_argument('ry_config', metavar='text', default='config_ry_d0.yml', help='configuration file')
+	parser.add_argument("--central", "-central", action="store_true", help="Process central values")
+	parser.add_argument("--cutvar", "-cutvar", action="store_true", help="Process cut variation")
 	parser.add_argument("--workers", "-w", type=int, default=1, help="number of workers")
 	args = parser.parse_args()
 
 	start_time = time.time()
 
 	# Load and copy the configuration file
-	with open(args.ry_config, 'r') as cfgFlow:
-		config = yaml.safe_load(cfgFlow)
+	with open(args.ry_config, 'r') as cfgRy:
+		config = yaml.safe_load(cfgRy)
 
 	operations = config['operations']
 	nworkers = args.workers
@@ -292,7 +287,15 @@ if __name__ == "__main__":
 	else:
 		logger("Preprocess will not be performed", level="WARNING")
 
-	run_corrected_yields(args.ry_config, operations, nworkers, outdir)
+	if args.central:
+		# Central values
+		run_corrected_yields(args.ry_config, operations, nworkers, outdir)
+	elif args.cutvar:
+		# Cut variation
+		run_cut_variation(args.ry_config, operations, nworkers, outdir)
+	else:
+		logger("No operation specified. Please use --central or --cutvar.", level="ERROR")
+		sys.exit(1)
 
 	end_time = time.time()
 	execution_time = end_time - start_time
