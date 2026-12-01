@@ -42,7 +42,8 @@ def make_yaml_corrected_yields(ry_config, outputdir, for_cut_variation=False):
 
     def write_cutset(folder, name, i_cut, bkg_max, fd_min, fd_max):
         if not len(bkg_max) == len(fd_min) == len(fd_max) == nPt:
-            raise ValueError(f'Cut lists must have one entry per pt bin ({nPt})')
+            raise ValueError(f'Cut lists must have one entry per pt bin ({nPt}), lengths: bkg_max={len(bkg_max)}, fd_min={len(fd_min)}, fd_max={len(fd_max)}')
+
         cutset = {
             'icutset': i_cut,
             'Pt': {'min': ptmins, 'max': ptmaxs},

@@ -4,7 +4,7 @@ from ROOT import TFile # pyright: ignore # type: ignore
 sys.path.append("./")
 from utils import logger
 
-def get_pt_preprocessed_sparses(config, pt_label, type):
+def get_pt_preprocessed_sparses(config, pt_label, type, **kwargs):
     """ Load preprocessed sparses for a given pt bin label from the preprocess output files.
     Args:
         config (dict): Configuration dictionary.
@@ -15,6 +15,9 @@ def get_pt_preprocessed_sparses(config, pt_label, type):
         sparses_gen (dict): Dictionary of generated MC sparses.
         axes (dict): Dictionary of axes for each sparse.
     """
+
+    # Extend config with kwargs, keeping the keys in kwargs to override those in config
+    config = {**config, **kwargs}
 
     sparses_data, sparses_reco, sparses_gen, axes = {}, {}, {}, {}
     pre_cfg = config['preprocess']
@@ -64,6 +67,7 @@ def get_pt_preprocessed_sparses(config, pt_label, type):
             print(f"Axes for {key}: {axes}")
         infile_prep_mc.Close()
 
+    logger(f"Returning sparses_data: {sparses_data}, sparses_reco: {sparses_reco}, sparses_gen: {sparses_gen}, axes: {axes}", "INFO")
     return sparses_data, sparses_reco, sparses_gen, axes
 
 def get_tree_dict(tree_name):
