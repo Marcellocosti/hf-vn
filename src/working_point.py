@@ -6,6 +6,13 @@ Working point optimization. For each pT bin:
   3. the maps are saved in a single ROOT file and in a multipage PDF (one page per pT bin)
 The working point maximises signal efficiency x significance. The pT bins are processed in parallel.
 
+Fit strategy, in each pT bin:
+  a. the FD-inclusive spectrum (ScoreFD in [0, 1], middle ScoreBkg threshold) has the highest statistics. It is
+     fitted with every signal component prefitted to its MC template and its shape parameters fixed to the prefit
+  b. all the signal parameters of that fit (the lineshape) are fixed in every fit of the 2D scan, so that only the
+     yields, the background and the correlated backgrounds float and low-statistics selections cannot bias the
+     significance
+
 python3 optimize_working_point.py config.yml [-w N]
 
 Outputs in <outdir>/working_point_<suffix>/:
@@ -13,10 +20,12 @@ Outputs in <outdir>/working_point_<suffix>/:
 '''
 
 import argparse
+import gc
 import glob
 import io
 import os
 import sys
+from array import array
 from multiprocessing import get_context, cpu_count
 os.environ["CUDA_VISIBLE_DEVICES"] = ""  # pylint: disable=wrong-import-position
 import numpy as np
@@ -32,13 +41,14 @@ ROOT.TH1.AddDirectory(False)
 
 script_dir = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(script_dir)
-sys.path.append(f"{script_dir}/../flareflyfitter")
+sys.path.append(f"{script_dir}/../rawyieldfitter")
 sys.path.append(f"{script_dir}/../utils")
 from utils import logger
 from data_model import get_sparse_dict
 from raw_yields_utils import _init_worker, _merge_pdfs, _pars_of, _per_bin, _setup_fitter, _signal_labels
 
 EPS = 1e-6
+FD_INCLUSIVE = [0.0, 1.0]  # ScoreFD window of the FD-inclusive fit that determines the lineshape
 FOM = 'efficiency_times_significance'
 SCORE_VARS = {'ScoreBkg': 'fMlScore0', 'ScoreFD': 'fMlScore1'}  # variables used for the correlated bkg templates
 # key, ROOT axis title, matplotlib label
@@ -52,23 +62,36 @@ QUANTITIES = (
 )
 
 # Sparses
+def _own(obj):
+    '''Python owns (and frees) a new ROOT object that a method returns, whatever the ownership heuristics say'''
+    ROOT.SetOwnership(obj, True)
+    return obj
+
+
 def _input_files(input_data):
     '''Input files from a file path, a glob pattern or a list of them'''
     patterns = input_data if isinstance(input_data, list) else [input_data]
     return sorted(path for pattern in patterns for path in glob.glob(pattern))
 
 
-def get_inputs_sparse(files, dmeson, sparse_cfg):
+def get_inputs_sparse(files, dmeson, sparse_cfg, keep=None, pt_range=None):
     '''
         Load a sparse (summed over the input files) and its axes, with the selections of its type
         Args:
             files (list): input ROOT files
             dmeson (str): D meson
             sparse_cfg (dict): sparse configuration with the 'name' and the 'path' in the files
+            keep (list or None): names of the only axes that are needed. Each file is projected on them (in this
+                order) right after being read, so that the sum over the files never holds the other axes
+                (None: the full sparse)
+            pt_range (tuple or None): (min, max) pT selection applied before the projection (needs 'Pt' in the axes),
+                so that only the pT bin of interest is kept in memory
         Returns:
-            tuple: (sparse, axes) with axes the dictionary of the axis indices
+            tuple: (sparse, axes) with axes the dictionary of the axis indices (of the projected sparse if keep)
     '''
     axes = get_sparse_dict(sparse_cfg['name'], dmeson)
+    if keep is not None:
+        dims = array('i', [axes[name] for name in keep])
     sparse = None
     for path in files:
         root_file = TFile.Open(path, 'read')
@@ -76,11 +99,22 @@ def get_inputs_sparse(files, dmeson, sparse_cfg):
         if not part:
             root_file.Close()
             raise ValueError(f"Sparse {sparse_cfg['name']} not found in {path} at {sparse_cfg['path']}")
+        if keep is not None:
+            if pt_range is not None:
+                part.GetAxis(axes['Pt']).SetRangeUser(*pt_range)
+            part = _own(part.Projection(len(dims), dims, "E" if part.GetCalculateErrors() else ""))
+        elif sparse is None:
+            part = part.Clone(f"sparse_{sparse_cfg['name']}")  # the original is deleted with the file
         if sparse is None:
-            sparse = part.Clone(f"sparse_{sparse_cfg['name']}")
+            sparse = part
+            sparse.SetName(f"sparse_{sparse_cfg['name']}")
         else:
             sparse.Add(part)
+        del part
         root_file.Close()
+
+    if keep is not None:
+        axes = {name: i for i, name in enumerate(keep)}
 
     # # TODO: safety checks for Dmeson reflection and secondary peak
     # if dmeson == 'Dzero' and sparse_cfg['name'] != 'FlowSP':
@@ -105,7 +139,7 @@ def get_inputs_sparse(files, dmeson, sparse_cfg):
 def build_scan(axis_cfg, i_pt, axis_edges):
     '''
         Selections to scan on one axis:
-        - sequential: thresholds taken among the axis edges
+        - sequential: thresholds taken among the axis edges [val1, val2]
         - slices: [edges[i], edges[i+1]]
     '''
     strategy = axis_cfg['strategy']
@@ -115,20 +149,30 @@ def build_scan(axis_cfg, i_pt, axis_edges):
         edges = edges[i_pt] if isinstance(edges[0], list) else edges
         return list(zip(edges[:-1], edges[1:]))
 
-    if strategy == 'sequential':
-        low_lim, upper_lim = _per_bin(axis_cfg['min'], i_pt), _per_bin(axis_cfg['max'], i_pt)
+    elif 'sequential' in strategy:
+        start, stop = _per_bin(axis_cfg['min'], i_pt), _per_bin(axis_cfg['max'], i_pt)
+
+        if 'upper' in strategy: # scan [lim, stop] with upper lim in [start, stop]
+            lim = axis_cfg['lower_limit']
+            edges = [[lim, edge] for edge in axis_edges if start <= edge <= stop]
+        elif 'lower' in strategy: # scan [start, lim] with lower lim in [start, stop]
+            lim = axis_cfg['upper_limit']
+            edges = [[edge, lim] for edge in axis_edges if start <= edge <= stop]
+        else:
+            raise ValueError(f"Please specify direction of sequential scan. Unknown scan strategy '{strategy}'")
+
         # keep the axis edges within the requested range
-        valid_edges = np.asarray(axis_edges)[(np.asarray(axis_edges) >= low_lim) & (np.asarray(axis_edges) <= upper_lim)]
         n_steps = _per_bin(axis_cfg['nsteps'], i_pt)
         if n_steps == 'all':
-            return valid_edges[1:].tolist()  # all bin edges, except the first one
-        if n_steps >= len(valid_edges):
-            return valid_edges.tolist()
-        # approximately equally spaced edges
-        idx = np.round(np.linspace(0, len(valid_edges) - 1, n_steps)).astype(int)
-        return valid_edges[idx].tolist()
-
-    raise ValueError(f"Unknown scan strategy '{strategy}'")
+            return edges  # all bin edges, except the first one
+        elif n_steps >= len(edges):
+            return edges
+        else:
+            # Select n steps from edges, as much as possible evenly spaced in the range [start, stop]
+            step = max(1, len(edges) // n_steps)
+            return [edges[i] for i in range(0, len(edges), step)]
+    else:
+        raise ValueError(f"Unknown scan strategy '{strategy}'")
 
 
 def format_scores(vals):
@@ -143,18 +187,36 @@ def make_scan_grid(scan_cfg, i_pt, pt_min, pt_max, edges):
         Dictionary defining the 2D scan_grid of selections of one pT bin: ScoreBkg in [0, x] (first scan variable)
         and ScoreFD in [y, 1] or in a slice (second scan variable)
     '''
-    var_x, var_y = list(scan_cfg.keys())
-    x_max = build_scan(scan_cfg[var_x], i_pt, edges[var_x])
-    y_vals = build_scan(scan_cfg[var_y], i_pt, edges[var_y])
-    slices = scan_cfg[var_y]['strategy'] == 'slices'
-    y_windows = [list(window) for window in y_vals] if slices else [[y, 1.0] for y in y_vals]
+    bkg_score_var, fd_score_var = list(scan_cfg.keys())
+    bkg_vals = build_scan(scan_cfg[bkg_score_var], i_pt, edges[bkg_score_var])
+    fd_vals = build_scan(scan_cfg[fd_score_var], i_pt, edges[fd_score_var])
+    print(f"\n\bkg_vals: {bkg_vals}")
+    print(f"\n\nfd_vals: {fd_vals}\n\n")
     return {
-        'pt_min': pt_min, 'pt_max': pt_max,
-        'x': {'axis': var_x, 'label': f"{var_x} max", 'max': x_max, 'ticks': format_scores(x_max)},
-        'y': {'axis': var_y, 'label': f"{var_y} {'slice' if slices else 'min'}", 'windows': y_windows,
-              'ticks': [f"[{low:g}, {high:g}]" for low, high in y_windows] if slices else format_scores(y_vals)},
-        'selections': [{'i_x': i_x, 'i_y': i_y, 'cuts': {var_x: [0.0, x], var_y: window}}
-                       for i_x, x in enumerate(x_max) for i_y, window in enumerate(y_windows)],
+        'pt_min': pt_min, 
+        'pt_max': pt_max,
+        'bkg_score': {
+            'axis': bkg_score_var,
+            'label': bkg_score_var,
+            'intervals': bkg_vals,
+            'ticks': [f"{upp:g}" for _, upp in bkg_vals]
+        },
+        'fd_score': {
+            'axis': fd_score_var,
+            'label': f"{fd_score_var}",
+            'intervals': fd_vals,
+            'ticks': [f"{upp:g}" for _, upp in fd_vals]
+        },
+        'selections': [
+            {
+                'i_x': i_x,
+                'i_y': i_y,
+                'cuts': {
+                    bkg_score_var: bkg_window, fd_score_var: fd_window
+                }
+            }
+            for i_x, bkg_window in enumerate(bkg_vals) for i_y, fd_window in enumerate(fd_vals)
+        ],
     }
 
 
@@ -175,8 +237,7 @@ def extract_scan_ingredients(cfg, out_dir):
                   for var in cfg_wp['scan']}
 
     # Config keys that can be a list with one entry per pt bin or a single value (None if missing)
-    per_bin_keys = ['BkgFunc', 'SgnFunc', 'MassFitRanges', 'InclSecPeak', 'SgnFuncSecPeak', 'SgnFuncSecPeakLabel',
-                    'Rebin', 'FixSgnFromMC', 'ParsFromFile']
+    per_bin_keys = ['BkgFunc', 'SgnFunc', 'MassFitRanges', 'InclSecPeak', 'SgnFuncSecPeak', 'SgnFuncSecPeakLabel', 'Rebin']
 
     ingredients = {}
     for i_pt, (pt_min, pt_max) in enumerate(zip(cfg['ptbins'][:-1], cfg['ptbins'][1:])):
@@ -194,19 +255,17 @@ def extract_scan_ingredients(cfg, out_dir):
                'sparses': cfg_wp['sparses'], 'data_files': data_files[:n_jobs] if n_jobs else data_files,
                'mc_files': mc_files}
 
-        # Fit functions, range, second peak, rebin, MC prefit and parameters from file
+        # Fit functions, range, second peak, rebin
         for key in per_bin_keys:
             ing[key] = _per_bin(cfg_ry.get(key), i_pt)
         ing['SgnFuncLabel'] = cfg_ry.get('SgnFuncLabel')  # None -> default label of the fitter for this particle
-        ing['InitFitPars'] = cfg_ry.get('InitFitPars', [])  # settings with pt_ranges, not per bin
-        ing['PtStrPrep'] = f"pt_{int(pt_min*10)}_{int(pt_max*10)}"  # naming of the pt-center outputs
 
         # Correlated background templates (also used for the MC prefit)
         ing['corr_bkgs'] = cfg.get('corr_bkgs', None)
-        ing['CorrBkgsDir'] = f"{cfg['outdir']}/corrbkgs/"
-        ing['MCTemplFile'] = f"{ing['CorrBkgsDir']}/templs_{pt_str}.root"
+        ing['CorrBkgsDir'] = ing['corr_bkgs'].get('input_dir', f"{cfg['outdir']}/corrbkgs/")
+        ing['mc_hist'] = f"{ing['CorrBkgsDir']}/templs_{pt_str}.root"
 
-        ing['Minimizer'] = cfg_wp.get('Minimizer', 'flarefly')  # default
+        ing['minimizer'] = cfg_wp.get('minimizer', 'flarefly')  # default
 
         ingredients[pt_str] = ing
 
@@ -228,16 +287,61 @@ def _efficiency(n_reco, n_gen):
     return _measured(eff, np.sqrt(max(eff * (1.0 - eff), 0.0) / n_gen))
 
 
-def _fit_point(pt_str, ing, h_mass, tag, cuts, fit_name, mc_results):
-    '''Fit of the mass histogram of one selection: significance, mean, width, chi2/ndf (None when the fit failed)'''
+def _rss_gb():
+    '''Resident memory of this process in GB (nan if not available)'''
+    try:
+        with open('/proc/self/statm') as f:
+            return int(f.read().split()[1]) * os.sysconf('SC_PAGE_SIZE') / 1e9
+    except (OSError, ValueError):
+        return float('nan')
+
+
+def _release():
+    '''Free what a finished fit leaves behind: reference cycles, matplotlib figures, zfit/TensorFlow graph caches'''
+    plt.close('all')
+    gc.collect()
+    try:
+        import zfit  # pylint: disable=import-outside-toplevel
+        zfit.run.clear_graph_cache()
+    except Exception:  # pylint: disable=broad-except
+        pass
+
+
+def _mass_projection(sparse, axes, cuts):
+    '''Mass histogram of a sparse after the selections {axis: (low, high)}'''
+    for axis, (low, high) in cuts.items():
+        sparse.GetAxis(axes[axis]).SetRangeUser(low, high)
+    return _own(sparse.Projection(axes['Mass']))
+
+
+def _fit_point(pt_str, ing, h_mass, tag, cuts, fit_name, lineshape=None, out_dir=None):
+    '''
+        Fit of the mass histogram of one selection: significance, mean, width, chi2/ndf (None when the fit failed)
+        Args:
+            lineshape (FitResult or None):
+                None: FD-inclusive fit. Every signal is prefitted to its MC template and its shape parameters
+                      are fixed to the prefit values (mean and sigma float)
+                FitResult of the FD-inclusive fit: all the parameters of every signal are fixed to it
+        Returns:
+            tuple: (fitter, results dictionary); the fitter is None if it could not be set up
+    '''
     # selection string, for the correlated bkg templates
     sel_string = " && ".join(f"{SCORE_VARS[axis]} >= {low} && {SCORE_VARS[axis]} < {high}"
                              for axis, (low, high) in cuts.items())
     sel_string += f" && fM >= {ing['MassFitRanges'][0]} && fM <= {ing['MassFitRanges'][1]}"
+    fitter = None
     try:
-        fitter = _setup_fitter(pt_str, {**ing, 'proj_hist': h_mass, 'SelString': sel_string, 'FitName': fit_name,
-                                        'MCResults': mc_results, "Minimizer": ing['Minimizer']})
-        fitter.set_name(fit_name)
+        # The MC prefit is done here, only in the FD-inclusive fit; no parameters from previous fits go through the ingredients
+        fitter = _setup_fitter(pt_str, {**ing, 'FitHist': h_mass, 'SelString': sel_string, 'FitName': fit_name})
+        if lineshape is None:
+            if not fitter.get_mc_pars():
+                fitter.prefit_mc(ing['mc_hist'])
+                fitter.plot_mc_prefit(False, True, path=out_dir)
+            if not fitter.get_mc_pars():
+                logger(f"    No MC prefit available for {tag}: the signal shape is not constrained", "WARNING")
+            fitter.set_fix_sgn_to_mc_prefit(True)
+        else:
+            fitter.fix_pars_from_result(lineshape, labels=list(lineshape.signals))
         valid, converged = fitter.fit()
         fit_info, sgn_pars, sgn_uncs, _, _ = fitter.get_fit_info()
         label = _signal_labels(fit_info)[0]
@@ -277,12 +381,12 @@ def _optimal_points(points, key):
 
 
 def _cut_text(scan_grid, point):
-    return f"{scan_grid['x']['label']} = {scan_grid['x']['ticks'][point['i_x']]}, {scan_grid['y']['label']} = {scan_grid['y']['ticks'][point['i_y']]}"
+    return f"{scan_grid['bkg_score']['label']} = {scan_grid['bkg_score']['ticks'][point['i_x']]}, {scan_grid['fd_score']['label']} = {scan_grid['fd_score']['ticks'][point['i_y']]}"
 
 
 def _make_page(scan_grid, points):
     '''Page with the maps of all the quantities for one pT bin, as PDF bytes'''
-    nx, ny = len(scan_grid['x']['ticks']), len(scan_grid['y']['ticks'])
+    nx, ny = len(scan_grid['bkg_score']['ticks']), len(scan_grid['fd_score']['ticks'])
     optima = _optimal_points(points, FOM)
     fig, axs = plt.subplots(2, 3, figsize=(20, 11))
     for ax, (key, _, label) in zip(axs.flat, QUANTITIES):
@@ -293,7 +397,7 @@ def _make_page(scan_grid, points):
                 z[point['i_y'], point['i_x']] = value
 
         if np.isfinite(z).any():
-            im = ax.imshow(np.ma.masked_invalid(z), origin="lower", aspect="auto", cmap="viridis")
+            im = ax.imshow(np.ma.masked_invalid(z), origin="lower", aspect="auto", cmap="coolwarm")
             fig.colorbar(im, ax=ax)
             if nx * ny <= 80:
                 for i_y, i_x in np.argwhere(np.isfinite(z)):
@@ -304,10 +408,10 @@ def _make_page(scan_grid, points):
         else:
             ax.text(0.5, 0.5, "no result", ha="center", va="center", transform=ax.transAxes)
         ax.set_title(label)
-        ax.set_xticks(range(nx), scan_grid['x']['ticks'], rotation=90, fontsize=6)
-        ax.set_yticks(range(ny), scan_grid['y']['ticks'], fontsize=7)
-        ax.set_xlabel(scan_grid['x']['label'])
-        ax.set_ylabel(scan_grid['y']['label'])
+        ax.set_xticks(range(nx), scan_grid['bkg_score']['ticks'], rotation=90, fontsize=6)
+        ax.set_yticks(range(ny), scan_grid['fd_score']['ticks'], fontsize=7)
+        ax.set_xlabel(scan_grid['bkg_score']['label'])
+        ax.set_ylabel(scan_grid['fd_score']['label'])
 
     title = f"{scan_grid['pt_min']:g}–{scan_grid['pt_max']:g} GeV/c"
     if optima:
@@ -321,16 +425,18 @@ def _make_page(scan_grid, points):
 
 
 def process_pt_bin(cfg, pt_str, ing):
+    '''Fit and signal efficiency for each selection of the scan_grid of the pt bin (None if the lineshape fit fails)'''
     logger(f"Processing {pt_str}", "INFO")
-
-    '''Fit and signal efficiency for each selection of the scan_grid of the pt bin'''
     with open(ing['scan_file'], 'r') as f:
         scan = yaml.safe_load(f)
     pt_range, mass_range = (ing['PtMin'], ing['PtMax']), tuple(ing['MassFitRanges'])
 
-    # Data (all the pT bins, select the one of this task) and MC (reconstructed and generated signal)
+    # Data and MC (reconstructed and generated signal): only the pT bin of this task and the needed axes are kept in memory
+    scan_axes = [scan['bkg_score']['axis'], scan['fd_score']['axis']]
+    keep = {'data': ['Mass', 'Pt'] + scan_axes, 'reco': ['Mass', 'Pt'] + scan_axes, 'gen': ['Pt']}
     sparses = {name: get_inputs_sparse(ing['data_files' if name == 'data' else 'mc_files'], ing['Dmeson'],
-                                       ing['sparses'][name]) for name in ('data', 'reco', 'gen')}
+                                       ing['sparses'][name], keep=keep[name], pt_range=pt_range)
+               for name in ('data', 'reco', 'gen')}
     print(f"sparses: {sparses}")
     (data, data_axes), (reco, reco_axes), (gen, gen_axes) = sparses['data'], sparses['reco'], sparses['gen']
 
@@ -344,35 +450,41 @@ def process_pt_bin(cfg, pt_str, ing):
     n_gen = gen.Projection(0).Integral()    
     logger(f"[{pt_str}] {len(scan['selections'])} selections, generated MC candidates: {n_gen:.0f}", "INFO")
 
-    # First, fit the FD inclusive selection and middle BDT bkg threshold, to get the lineshape of the signal for the scan
-    mid_bkg = scan['x']['max'][len(scan['x']['max']) // 2]
-    mid_fd = scan['y']['windows'][len(scan['y']['windows']) // 2][0] if scan['y']['windows'] else 0.5
-    mid_cuts = {scan['x']['axis']: [0.0, mid_bkg], scan['y']['axis']: [mid_fd, 1.0]}
-    logger(f"[{pt_str}] Fitting the middle selection to get the signal lineshape: {mid_cuts}", "INFO")
-    # Apply selection on ScoreBkg axis
-    data.GetAxis(data_axes[scan['x']['axis']]).SetRangeUser(mid_cuts[scan['x']['axis']][0], mid_cuts[scan['x']['axis']][1])
-    h_mass_mid = data.Projection(data_axes['Mass'])
-    fitter, mc_results = _fit_point(pt_str, ing, h_mass_mid, f"middle selection", mid_cuts, f"{cfg['Dmeson']}_{pt_str}_bkg_{mid_bkg}_fd_inclusive", None)
-    # Save the fit to pdf
-    fitter.plot_fit(False, False, path=f"{cfg['outdir']}/working_point_{cfg['suffix']}/{pt_str}/inclusive_fit.pdf")
-    quit()
+    # Step 1: FD-inclusive spectrum (highest statistics) at the middle ScoreBkg threshold. Signals prefitted to MC, shapes fixed
+    mid_bkg = scan['bkg_score']['intervals'][(len(scan['bkg_score']['intervals']) // 2) - 1]
+    incl_cuts = {scan['bkg_score']['axis']: mid_bkg, scan['fd_score']['axis']: FD_INCLUSIVE}
+    logger(f"[{pt_str}] Fitting the FD-inclusive selection to get the signal lineshape: {incl_cuts}", "INFO")
+    h_mass_incl = _mass_projection(data, data_axes, incl_cuts)
+    fitter, incl_results = _fit_point(pt_str, ing, h_mass_incl, "FD-inclusive selection", incl_cuts,
+                                      f"{cfg['Dmeson']}_{pt_str}_bkg_{mid_bkg}_fd_inclusive", out_dir=f"{cfg['outdir']}/working_point_{cfg['suffix']}/{pt_str}/")
+    if incl_results['mass'] is None:
+        logger(f"[{pt_str}] FD-inclusive fit failed: no lineshape for the scan, skipping the pT bin", "ERROR")
+        return None
+    if not (incl_results['valid'] and incl_results['converged']):
+        logger(f"[{pt_str}] FD-inclusive fit not valid or not converged: the lineshape of the scan may be unreliable", "WARNING")
+
+    # Step 2: the lineshape of this fit (all the signal parameters) is fixed in every fit of the scan
+    lineshape = fitter.get_result()
+    logger(f"[{pt_str}] Lineshape fixed in the scan: {lineshape.get_pars(labels=list(lineshape.signals))}", "INFO")
+    # Save MC prefit and FD-inclusive fit plots
+    fitter.plot_fit(False, True, path=f"{cfg['outdir']}/working_point_{cfg['suffix']}/{pt_str}/inclusive_fit.pdf")
+    del fitter, h_mass_incl
+    _release()
 
     points = []
-    mc_results = None
     for i_sel, sel in enumerate(scan['selections']):
         cuts = {axis: tuple(window) for axis, window in sel['cuts'].items()}
         tag = ", ".join(f"{axis} [{low:g}, {high:g}]" for axis, (low, high) in cuts.items())
 
         # Apply BDT selections
         for axis, (low, high) in cuts.items():
-            print(f"    data_axes: {data_axes}, reco_axes: {reco_axes}")
             logger(f"    [{pt_str}] {tag}: applying cut on axis {axis} with limits [{low:g}, {high:g}] to data and reco sparses ... ", "INFO")
             data.GetAxis(data_axes[axis]).SetRangeUser(low, high)
             reco.GetAxis(reco_axes[axis]).SetRangeUser(low, high)
 
-        h_mass_data = data.Projection(data_axes['Mass'])
+        h_mass_data = _own(data.Projection(data_axes['Mass']))
         n_data = h_mass_data.Integral()
-        h_mass_reco = reco.Projection(reco_axes['Mass'])
+        h_mass_reco = _own(reco.Projection(reco_axes['Mass']))
         h_mass_reco.SetName(f"hMass_{pt_str}_{sel['i_x']}_{sel['i_y']}")
         n_reco = h_mass_reco.Integral()
         logger(f"    [{pt_str}] {tag}: Data entries after BDT selection = {n_data:.0f}", "INFO")
@@ -381,10 +493,9 @@ def process_pt_bin(cfg, pt_str, ing):
         fit_name = f"{cfg['Dmeson']}_{pt_str}_bkg_{sel['cuts']['ScoreBkg'][0]}_{sel['cuts']['ScoreBkg'][1]}_fd_{sel['cuts']['ScoreFD'][0]}_{sel['cuts']['ScoreFD'][1]}"
 
         print(f"fit_name: {fit_name}")
-        fitter, fit_results = _fit_point(pt_str, ing, h_mass_data, tag, cuts, fit_name, mc_results)
-        if mc_results is None:
-            logger("Storing MC prefit results for later use!", "INFO")
-            mc_results = fitter.get_mc_pars()  # for the next selection, to reuse the
+        fit_fitter, fit_results = _fit_point(pt_str, ing, h_mass_data, tag, cuts, fit_name, lineshape)
+        del fit_fitter, h_mass_data, h_mass_reco
+        _release()
 
         point = {'i_x': sel['i_x'], 'i_y': sel['i_y'], 'cuts': sel['cuts'],
                  'data_entries': n_data, 'reco_entries': n_reco, 'gen_entries': n_gen,
@@ -394,18 +505,19 @@ def process_pt_bin(cfg, pt_str, ing):
         point[FOM] = point['signal_efficiency']['value'] * signif['value'] if signif else None
         points.append(point)
         logger(f"    [{pt_str}] {tag}: signif={signif['value'] if signif else -1:.2f} "
-               f"eff={point['signal_efficiency']['value']:.4f} fom={point[FOM] or 0:.4f} chi2={point['chi2_ndf']}", "INFO")
+               f"eff={point['signal_efficiency']['value']:.4f} fom={point[FOM] or 0:.4f} chi2={point['chi2_ndf']} "
+               f"[{_rss_gb():.1f} GB]", "INFO")
 
     return {'pt_str': pt_str, 'scan': scan, 'points': points, 'page': _make_page(scan, points)}
 
 
 # Outputs
 def _hist2d(name, z_title, scan_grid, points, key, part):
-    nx, ny = len(scan_grid['x']['ticks']), len(scan_grid['y']['ticks'])
-    hist = TH2D(name, f";{scan_grid['x']['label']};{scan_grid['y']['label']};{z_title}", nx, 0, nx, ny, 0, ny)
-    for i_bin, label in enumerate(scan_grid['x']['ticks'], start=1):
+    nx, ny = len(scan_grid['bkg_score']['ticks']), len(scan_grid['fd_score']['ticks'])
+    hist = TH2D(name, f";{scan_grid['bkg_score']['label']};{scan_grid['fd_score']['label']};{z_title}", nx, 0, nx, ny, 0, ny)
+    for i_bin, label in enumerate(scan_grid['bkg_score']['ticks'], start=1):
         hist.GetXaxis().SetBinLabel(i_bin, label)
-    for i_bin, label in enumerate(scan_grid['y']['ticks'], start=1):
+    for i_bin, label in enumerate(scan_grid['fd_score']['ticks'], start=1):
         hist.GetYaxis().SetBinLabel(i_bin, label)
     for point in points:
         value = _quantity_value(point[key], part)
@@ -452,16 +564,18 @@ def optimize_working_point(cfg_file, workers):
     ingredients = extract_scan_ingredients(cfg, out_dir)
 
     # Scans, in parallel over the pt bins (the output order follows the pt bins)
-    jobs = list(ingredients.items())
+    jobs = [(cfg, pt_str, ing) for pt_str, ing in ingredients.items()]
     n_workers = max(1, min(workers, len(jobs)))
     tf_threads = max(1, cpu_count() // n_workers)
     if n_workers == 1:
         _init_worker(tf_threads)
-        outputs = [process_pt_bin(cfg, *job) for job in jobs]
+        outputs = [process_pt_bin(*job) for job in jobs]
     else:
         # spawn: TensorFlow/zfit and ROOT are not fork-safe
-        with get_context('spawn').Pool(n_workers, initializer=_init_worker, initargs=(tf_threads,)) as pool:
-            outputs = pool.starmap(process_pt_bin, jobs)
+        # maxtasksperchild=1: a fresh process for each pt bin, so ROOT/TensorFlow memory is returned to the system
+        with get_context('spawn').Pool(n_workers, initializer=_init_worker, initargs=(tf_threads,),
+                                       maxtasksperchild=1) as pool:
+            outputs = pool.starmap(process_pt_bin, jobs, chunksize=1)
 
     results = [(i_pt, out) for i_pt, out in enumerate(outputs) if out is not None]  # pt bin index, output
     if not results:

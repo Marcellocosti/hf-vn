@@ -171,6 +171,7 @@ def run_cut_variation(ry_config, operations, nworkers, outdir):
 
 
 def data_driven_fraction(outdir):
+	logger("Data driven fraction will be computed", level="INFO")
 
 	corr_yield_path = f"{outdir}/cut_variation/cutVar/cutVar.root"
 	eff_path = f"{outdir}/"

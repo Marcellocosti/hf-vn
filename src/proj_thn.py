@@ -133,7 +133,6 @@ def proj_mc_reco(sparses_reco, pvContribWeights, sPtWeightsD,
                  sPtWeightsB, Bspeciesweights, writeopt,
                  save_centrality=False, write_individual=True):
 
-    print("Inside the function proj_mc_reco")
     return proj_mc(
         sparses=sparses_reco,
         axes_cfg=axes,
@@ -151,7 +150,7 @@ def proj_mc_reco(sparses_reco, pvContribWeights, sPtWeightsD,
 def proj_mc_gen(sparses_gen, pvContribWeights, sPtWeightsD,
                 sPtWeightsB, Bspeciesweights, writeopt,
                 save_centrality=False, write_individual=True):
-    print("Inside the function proj_mc_gen")
+
     return proj_mc(
         sparses=sparses_gen,
         axes_cfg=axes,
@@ -367,10 +366,8 @@ if __name__ == "__main__":
                         logger(f"PvContributors axis not found in {key} sparse, cannot apply Pv contributors weights", "ERROR")
                         sys.exit(1)
 
-                print("Projecting MC reco, sparses_reco: ", sparses_reco)
                 proj_mc_reco(sparses_reco, pvContribWeights, sPtWeightsD, sPtWeightsB, Bspeciesweights, write_opt_mc, save_centrality=proj_mc_cent_diff)
                 logger("Projected mc reco!")
-                print("Projecting MC gen ...")
                 proj_mc_gen(sparses_gen, pvContribWeights, sPtWeightsD, sPtWeightsB, Bspeciesweights, write_opt_mc, save_centrality=proj_mc_cent_diff)
                 logger("Projected mc gen!\n\n")
 

@@ -24,25 +24,25 @@ ROOT.gROOT.SetBatch(True)
 
 from pathlib import Path
 
-# Load custom RooFit PDFs
-_PDF_DIR = Path(__file__).resolve().parent / "pdfs"
-_PDF_SOURCE = _PDF_DIR / "RooGaussExpTails.cxx"
+# # Load custom RooFit PDFs
+# _PDF_DIR = Path(__file__).resolve().parent / "pdfs"
+# _PDF_SOURCE = _PDF_DIR / "RooGaussExpTails.cxx"
 
-if not hasattr(ROOT, "RooGaussExpTails"):
-    if not _PDF_SOURCE.exists():
-        raise FileNotFoundError(
-            f"Custom RooFit PDF source not found: {_PDF_SOURCE}"
-        )
+# if not hasattr(ROOT, "RooGaussExpTails"):
+#     if not _PDF_SOURCE.exists():
+#         raise FileNotFoundError(
+#             f"Custom RooFit PDF source not found: {_PDF_SOURCE}"
+#         )
 
-    ROOT.gSystem.AddIncludePath(f"-I{_PDF_DIR}")
+#     ROOT.gSystem.AddIncludePath(f"-I{_PDF_DIR}")
 
-    _compile_result = ROOT.gSystem.CompileMacro(
-        str(_PDF_SOURCE), "kO"
-    )
+#     _compile_result = ROOT.gSystem.CompileMacro(
+#         str(_PDF_SOURCE), "kO"
+#     )
 
-    if not _compile_result or not hasattr(ROOT, "RooGaussExpTails"):
-        raise RuntimeError(
-            "Could not compile/load custom RooGaussExpTails PDF"
-        )
+#     if not _compile_result or not hasattr(ROOT, "RooGaussExpTails"):
+#         raise RuntimeError(
+#             "Could not compile/load custom RooGaussExpTails PDF"
+#         )
 
 from utils import logger  # pylint: disable=import-error,wrong-import-position,unused-import

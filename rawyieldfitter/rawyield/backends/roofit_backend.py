@@ -361,7 +361,13 @@ class RooFitBackend(FitBackend):
             s.log("=== Correlation matrix ===", "WARNING")
             r.correlationMatrix().Print()
 
-        return self.fit_result.status(), self.fit_result.covQual()
+        # Covariance matrix status from TMinuit documentation
+        # 0= not calculated at all
+        # 1= approximation only, not accurate
+        # 2= full matrix, but forced positive-definite
+        # 3= full accurate covariance matrix 
+
+        return self.fit_result.status() == 0, self.fit_result.covQual() == 3
 
     # --- results ------------------------------------------------------------------
     def get_bkg_yield(self, mass_min, mass_max):
@@ -778,7 +784,7 @@ class RooFitBackend(FitBackend):
             if "mchist" not in comp.backend:
                 continue
 
-            self.log(f"Plotting MC prefit for {comp.label} ...", "INFO")
+            self.s.log(f"Plotting MC prefit for {comp.label} ...", "INFO")
 
             mchist = comp.backend["mchist"]
             pdf = comp.backend["pdf"]

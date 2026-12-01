@@ -318,7 +318,7 @@ def compute_eff(config, input_file):
     leg.AddEntry(results[selected]['hEffFD'], "Feed-down", "p")
 
     cEff = TCanvas('cEff', '', 800, 800)
-    cEff.DrawFrame(ptbins[0], 1.e-5, ptbins[-1], 1., ';#it{p}_{T} (GeV/#it{c});Efficiency;')
+    cEff.DrawFrame(ptbins[0], 1.e-4, ptbins[-1], 1.2, ';#it{p}_{T} (GeV/#it{c});Efficiency;')
     cEff.SetLogy()
     results[selected]['hEffPrompt'].Draw('same')
     results[selected]['hEffFD'].Draw('same')

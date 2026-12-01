@@ -62,7 +62,6 @@ def _setup_fitter(pt_str, cfg):
     if cfg.get('FitHist') is not None:
         fitter.set_data_to_fit_hist(cfg['FitHist'])
         if cfg['Rebin']:
-            print(f"Rebinning histogram to {cfg['Rebin']}")
             fitter.set_rebin(cfg['Rebin'])
     else:
         logger(f"Taking tree inputs still to be implemented!", "WARNING")

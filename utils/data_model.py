@@ -27,7 +27,6 @@ def get_pt_preprocessed_sparses(config, pt_label, type, **kwargs):
         if not 'sparses' in input_cfg:
             continue
         for sparse_cfg in input_cfg['sparses']:
-            print(f"Comparing sparse_cfg['name']={sparse_cfg['name']} with type={type}")
             if sparse_cfg['name'].startswith(type):
                 sparse_proj_data_cfg = sparse_cfg
                 break
@@ -59,12 +58,10 @@ def get_pt_preprocessed_sparses(config, pt_label, type, **kwargs):
                 if not 'sparses' in input_cfg:
                     continue
                 for sparse_cfg in input_cfg['sparses']:
-                    print(f"Comparing sparse_cfg['name']={sparse_cfg['name']} with key={key}")
                     if sparse_cfg['name'] == sparse_name:
                         sparse_proj_mc_cfg = sparse_cfg
                         break
             axes[key] = {ax: iax for iax, ax in enumerate(sparse_proj_mc_cfg['axes']['names'])}
-            print(f"Axes for {key}: {axes}")
         infile_prep_mc.Close()
 
     logger(f"Returning sparses_data: {sparses_data}, sparses_reco: {sparses_reco}, sparses_gen: {sparses_gen}, axes: {axes}", "INFO")

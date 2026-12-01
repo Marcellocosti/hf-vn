@@ -238,7 +238,6 @@ def process_pt_bin(pt_str, ing):
 
         if signal_labels:
             signal_infos = {label: results['fit_info'].get(label, None) for label in signal_labels}
-            print(f"[{pt_str}] Signal info: {signal_infos}")
             if signal_infos is not None:
                 signal_info = signal_infos[signal_labels[0]]
             else:
@@ -250,7 +249,6 @@ def process_pt_bin(pt_str, ing):
                f"signif={signal_info['signif']:.2f} sigma={signal_info['sigma']:.4f} "
                f"chi2/ndf={results['fit_info']['chi2_over_ndf']:.2f}", "INFO")
         out[tag] = {'results': results, 'pdfs': pdfs, 'mc': mc_info}
-        print(f"[{pt_str}] Finished cutset")
 
     return {'pt_str': pt_str, 'cutsets': out}
 
