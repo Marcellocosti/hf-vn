@@ -59,14 +59,13 @@ def load_corr_bkgs(cfg, corr_bkgs_dir, sel_string, pt_min, pt_max,
     try:
         log(f"Adding correlated backgrounds to the fitter for pt range {pt_min} - {pt_max} GeV/c")
         sgn_templ_name = cfg["sgn_chn"]
-        print(f"Using template type: {cfg.get('templ_type', 'raw')}")
         _, sgn_templ_frac, _, _ = get_corr_bkg(corr_bkg_file, sgn_templ_name, sel_string, pt_label,
                                                cfg.get('templ_type', 'raw'), output_type, project=False,
                                                corr_abundances=False)
         result = CorrBkgSet(sgn_templ_name, sgn_templ_frac)
 
         for i_chn, chn in enumerate(cocktail["channels"]):
-            log(f"Setting correlated bkg source {chn}")
+            log(f"Setting correlated bkg source {chn}, template type: {cfg.get('templ_type', 'raw')}")
             # Option to describe correlated sources using functions rather than by 
             # a template are removed, a potential solution could be to sample an 
             # histogram from this function and use it as a template, but this is not implemented yet.
@@ -108,9 +107,8 @@ def load_corr_bkgs(cfg, corr_bkgs_dir, sel_string, pt_min, pt_max,
             for i_spec, spec in enumerate(result.specs):
                 log(f"Merging correlated bkg source {spec.label} into a single template shape with free normalization.", "WARNING")
 
-                print(f"split_dstar: {result.split_dstar}, spec.label: {spec.label}")
                 if result.split_dstar and spec.label == "DstarD0ToPiKPi":
-                    print("Splitting D* template from the D0 template and adding it as a separate component with free normalization.")
+                    log("Splitting D* template from the D0 template and adding it as a separate component with free normalization.", "WARNING")
                     dstar_template_spec = TemplateSpec("DstarD0ToPiKPi", template=spec.template, frac=0.1, cocktail_pos=0, anchor_mode="free")
                     continue  # Skip the D* template if we are splitting it from the D0 template
 
@@ -130,7 +128,7 @@ def load_corr_bkgs(cfg, corr_bkgs_dir, sel_string, pt_min, pt_max,
             spec = TemplateSpec("Correlated_Bkgs", template=merged_template, frac=0.1, cocktail_pos=0, anchor_mode="free")
             result_single_template_merged.specs.append(spec)
             if dstar_template_spec is not None:
-                print("Adding D* template as a separate component with free normalization.")
+                log("Adding D* template as a separate component with free normalization.", "WARNING")
                 result_single_template_merged.specs.append(dstar_template_spec)
 
             return result_single_template_merged

@@ -22,7 +22,6 @@ class FitSettings:
     # Summary of the MC prefit of each signal, {label: {'params', 'params_unc', 'ry', 'ry_unc', 'chi2_over_ndf', 'hist'}}
     mc_info: dict = field(default_factory=dict)
     fix_sgn_to_mc_prefit: bool = False
-    use_mc_templ_for_sgn: bool = False
     templates_type: str = "raw"  # 'raw', 'smear', 'shift', 'smear_shift'
     # Constraint case 2: explicit constraints, (label, parameter) -> ParSpec
     constraints: Dict[Tuple[str, str], ParSpec] = field(default_factory=dict)

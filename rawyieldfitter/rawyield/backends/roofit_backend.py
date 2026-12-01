@@ -21,6 +21,22 @@ CORR_BKGS_COLORS = [
     TColor.GetColor("#444444"),
     TColor.GetColor("#117733"),
     TColor.GetColor("#AA3377"),
+    TColor.GetColor("#DDCC77"),
+    TColor.GetColor("#999933"),
+    TColor.GetColor("#332288"),
+    TColor.GetColor("#88CCEE"),
+    TColor.GetColor("#CC6677"),
+    TColor.GetColor("#AA4499"),
+    TColor.GetColor("#44AA99"),
+    TColor.GetColor("#9999CC"),
+    TColor.GetColor("#DDCC77"),
+    TColor.GetColor("#117733"),
+    TColor.GetColor("#332288"),
+    TColor.GetColor("#88CCEE"),
+    TColor.GetColor("#CC6677"),
+    TColor.GetColor("#AA4499"),
+    TColor.GetColor("#44AA99"),
+    TColor.GetColor("#9999CC"),
 ]
 
 class RooFitBackend(FitBackend):
@@ -441,9 +457,11 @@ class RooFitBackend(FitBackend):
     def plot_fit(self, logy, show_extra_info, loc=None, path=None, out_file=None):
         """Draw and save the fit with a pull distribution."""
 
+        self.s.log(f"Plotting RooFit fit with logy={logy}, show_extra_info={show_extra_info}, "
+                   f"loc={loc}, path={path}, out_file={out_file}")
+
         s = self.s
         os.makedirs(os.path.dirname(path), exist_ok=True)
-
         # binning of the data that were fitted (rebinned if requested), restored on fM (see _impose_binning)
         if isinstance(self.fit_hist, ROOT.TH1):
             self._impose_binning(self.fit_hist)
@@ -494,6 +512,7 @@ class RooFitBackend(FitBackend):
 
         # Individual fit components
         for comp in self.model:
+            print(f"  {comp.label}")
 
             info = self._plot_style(comp)
 
@@ -759,7 +778,7 @@ class RooFitBackend(FitBackend):
             if "mchist" not in comp.backend:
                 continue
 
-            print(f"Plotting MC prefit for {comp.label} ...")
+            self.log(f"Plotting MC prefit for {comp.label} ...", "INFO")
 
             mchist = comp.backend["mchist"]
             pdf = comp.backend["pdf"]

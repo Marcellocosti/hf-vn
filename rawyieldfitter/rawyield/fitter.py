@@ -112,11 +112,6 @@ class RawYieldFitter:
         self.settings.log(f"Setting fix signal to MC prefit: {fix}\n")
         self.settings.fix_sgn_to_mc_prefit = fix
 
-    def set_use_mc_templ_for_sgn(self, use):
-        """Use the MC template for the signal."""
-        self.settings.log(f"Setting use MC template for signal: {use}\n")
-        self.settings.use_mc_templ_for_sgn = use
-
     # ------------------------------------------------------------------ data
     def set_data_to_fit_hist(self, data):
         s = self.settings
